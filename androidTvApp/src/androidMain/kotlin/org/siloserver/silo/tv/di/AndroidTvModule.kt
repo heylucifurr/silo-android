@@ -9,6 +9,7 @@ import org.siloserver.silo.tv.data.preferences.LegacyTvPrefsMigration
 import org.siloserver.silo.tv.data.preferences.TvHomeSectionPreferences
 import org.siloserver.silo.tv.data.preferences.TvLibrarySelectionStore
 import org.siloserver.silo.common.network.AndroidDeviceMetadataProvider
+import org.siloserver.silo.common.pairing.TvDeviceName
 import org.siloserver.silo.common.network.SiloClientBuildIdentity
 import org.siloserver.silo.common.network.CleartextConsentStore
 import org.siloserver.silo.common.network.DataStoreCleartextConsentStore
@@ -19,7 +20,7 @@ import org.siloserver.silo.network.EncryptedTokenManagerImpl
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.createSecureSharedPrefs
-import org.siloserver.silo.tv.ui.screens.servers.TvServerListViewModel
+import org.siloserver.silo.tv.ui.screens.servers.TvAccountsViewModel
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.AudioTrackManager
 import org.siloserver.silo.common.player.AndroidSubtitlePresentation
@@ -370,7 +371,15 @@ val androidTvModule = module {
     single {
         val identityApi = get<org.siloserver.silo.network.api.ServerIdentityApi>()
         org.siloserver.silo.common.pairing.PairingReceiver(
-            authPort = org.siloserver.silo.common.pairing.RegistryPairingAuthPort(get(), get(), get(), get()),
+            authPort = org.siloserver.silo.common.pairing.RegistryPairingAuthPort(
+                get(),
+                get(),
+                get(),
+                get(),
+                // An older server's approval names no user: read /me with the
+                // new token before committing, so a refresh isn't a duplicate.
+                accountOf = get<org.siloserver.silo.network.api.UnsavedSessionAccountReader>()::read,
+            ),
             // Its own device-login state machine: the sign-in screen runs its
             // own device code while it advertises, and the two must not share
             // one repository's state.
@@ -379,7 +388,7 @@ val androidTvModule = module {
             ),
             identityProvider = {
                 org.siloserver.silo.common.pairing.PairingDeviceIdentity(
-                    name = tvDeviceName(),
+                    name = TvDeviceName.current(androidContext()),
                     deviceId = org.siloserver.silo.common.pairing.PairingDeviceId
                         .stable(androidContext()),
                 )
@@ -415,7 +424,7 @@ val androidTvModule = module {
         RemotePlaybackIdentityManager(
             deviceLoginApi = get(),
             tokenManager = get(),
-            deviceNameProvider = ::tvDeviceName,
+            deviceNameProvider = { TvDeviceName.current(androidContext()) },
             identityProbe = { url -> identityApi.probeIdentity(url) },
             savedUrlsFor = { identity ->
                 RemotePlaybackCandidatePolicy.savedUrls(registry.entries.value, registry.activeServerId.value, identity)
@@ -433,7 +442,7 @@ val androidTvModule = module {
             tokenManager = get(),
             identityTransitions = get(),
             identityManager = get(),
-            deviceNameProvider = ::tvDeviceName,
+            deviceNameProvider = { TvDeviceName.current(androidContext()) },
             deviceIdProvider = {
                 org.siloserver.silo.common.pairing.PairingDeviceId.stable(androidContext())
             },
@@ -464,13 +473,21 @@ val androidTvModule = module {
             serverIdentities = get(),
             sessionExpired = params.getOrNull<Boolean>() ?: false,
             externalSignIn = get(),
+            deviceName = { TvDeviceName.current(androidContext()) },
             // st=login rollout gate (silo-apple PairingProtocol.advertisesSignInTVs):
-            // debug builds only until both phone apps that accept login TVs ship.
-            advertisesSignIn = BuildConfig.DEBUG,
+            // on in every build, since both phone apps that accept login TVs shipped.
+            advertisesSignIn = true,
         )
     }
     viewModel {
-        TvProfileSelectionViewModel(get(), get(), profileVerificationRecovery = getOrNull(), launchPreferences = get())
+        TvProfileSelectionViewModel(
+            get(),
+            get(),
+            profileVerificationRecovery = getOrNull(),
+            launchPreferences = get(),
+            serverRegistry = get(),
+            profilesRefresher = get(),
+        )
     }
     viewModel { org.siloserver.silo.tv.ui.screens.profiles.TvCreateProfileViewModel(get()) }
     viewModel { params ->
@@ -479,7 +496,62 @@ val androidTvModule = module {
             profileId = params.get(),
         )
     }
-    viewModel { TvServerListViewModel(get(), get(), get(), get(), get()) }
+    viewModel {
+        TvAccountsViewModel(
+            serverRegistry = get(),
+            authRepository = get(),
+            resolver = get(),
+            tvSignOut = get(),
+            profileReset = get(),
+            tokenManager = get(),
+        )
+    }
+    viewModel {
+        org.siloserver.silo.tv.ui.screens.servers.TvChangeAccountViewModel(
+            serverRegistry = get(),
+            authRepository = get(),
+            profileReset = get(),
+            profilesRefresher = get(),
+        )
+    }
+    single {
+        val profileReset = get<TvActiveProfileReset>()
+        org.siloserver.silo.tv.ui.screens.servers.TvServerResolver(
+            get(), get(), get(), get(), get(),
+            clearActiveProfile = profileReset::clearActiveProfile,
+        )
+    }
+    single {
+        val profileReset = get<TvActiveProfileReset>()
+        val activeProfiles = get<org.siloserver.silo.model.profile.ActiveProfileStore>()
+        val requests = get<org.siloserver.silo.model.feature.RequestsFeatureStore>()
+        val metadataAi = get<org.siloserver.silo.model.feature.MetadataAiFeatureStore>()
+        val playerSettings = get<org.siloserver.silo.common.settings.PlayerSettingsStore>()
+        val playbackLifecycle = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()
+        val identityManager = get<RemotePlaybackIdentityManager>()
+        org.siloserver.silo.tv.auth.TvSignOut(
+            authRepository = get(),
+            tokenManager = get(),
+            serverRegistry = get(),
+            resolver = get(),
+            // Outlives the screen that asked, so the sign-out always finishes.
+            // Main, where the screens ran it before: the caches it clears are UI state.
+            scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+            ),
+            flushPendingSettings = playerSettings::flushPendingDeviceSettings,
+            awaitPlaybackStop = playbackLifecycle::awaitPendingStop,
+            borrowedIdentity = { identityManager.activeIdentity?.generationId },
+            endBorrowedIdentity = { identityManager.end(it) },
+            clearProfileCaches = {
+                profileReset.clearProfileCaches()
+                // As the phone's sign-out (SignOutTeardown) drops them too.
+                activeProfiles.reset()
+                requests.reset()
+                metadataAi.reset()
+            },
+        )
+    }
 
     viewModel { params ->
         org.siloserver.silo.viewmodel.RequestDetailViewModel(get(), params.get(), params.get(), featureStore = get())
@@ -503,7 +575,7 @@ val androidTvModule = module {
         RequestsViewModel(get(), loadOnInit = params.getOrNull<Boolean>() ?: true)
     }
     viewModel { RequestSearchViewModel(get()) }
-    viewModel { params -> MyRequestsViewModel(get(), loadOnInit = params.getOrNull<Boolean>() ?: true) }
+    viewModel { params -> MyRequestsViewModel(get(), loadOnInit = params.getOrNull<Boolean>() ?: true, featureStore = get()) }
     // Platform supplies "today" and the IANA timezone; the shared ViewModel's
     // week math stays deterministic in commonTest (no Clock.System default).
     viewModel {
@@ -530,6 +602,8 @@ val androidTvModule = module {
             reachability = get<org.siloserver.silo.common.network.ServerReachabilityMonitor>().state,
         )
     }
+    // Box set id, then its library id.
+    viewModel { params -> org.siloserver.silo.viewmodel.BoxSetViewModel(get(), params[0], params[1]) }
     viewModel { params ->
         TvLibraryDetailViewModel(
             sectionRepository = get(),
@@ -561,6 +635,7 @@ val androidTvModule = module {
     }
     viewModel { TvSearchViewModel(get(), get(), get()) }
     viewModel { params ->
+        val playbackLifecycle = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()
         TvItemDetailViewModel(
             libraryId = params.getOrNull<Int>(),
             catalogRepository = get(),
@@ -577,6 +652,7 @@ val androidTvModule = module {
             identityTransitions = get(),
             capabilityDetector = get(),
             seriesTrackChoiceWriter = get(),
+            awaitPlaybackSettled = playbackLifecycle::awaitPendingStop,
         )
     }
     // Watch Party: the shared hub, lobby (keyed per room; roomId is the
@@ -644,6 +720,7 @@ val androidTvModule = module {
             throughputMeter = get(),
             seriesTrackChoiceWriter = get(),
             trickplayManifests = get(),
+            identityTransitions = get(),
         )
     }
 
@@ -677,8 +754,6 @@ val androidTvModule = module {
             tokenManager = get(),
             serverRegistry = get(),
             playerSettingsStore = get(),
-            libraryPlaybackPrefsStore = get(),
-            overlayPrefsStore = get(),
             cardPresentationStore = get(),
             legacyTvPrefsMigration = get(),
             profileSettings = get(),
@@ -695,5 +770,3 @@ val androidTvModule = module {
     viewModel { TvDiagnosticsViewModel(get()) }
 }
 
-private fun tvDeviceName(): String =
-    android.os.Build.MODEL?.trim()?.ifBlank { null } ?: "Android TV"

@@ -84,6 +84,7 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeMetrics
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTopBarSpacer
 import org.siloserver.silo.android.ui.components.marquee.MarqueeWordmark
 import org.siloserver.silo.android.ui.components.marquee.marqueePressHaptic
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.common.ui.marquee.MarqueeProfileAvatar
 import org.siloserver.silo.common.ui.marquee.MarqueeScene
@@ -224,7 +225,7 @@ fun ProfileSelectionScreen(
                 PINEntryOverlay(
                     profile = profile,
                     isVerifying = state.pinIsVerifying,
-                    error = state.pinError,
+                    error = state.pinError?.text(),
                     errorCount = state.pinErrorCount,
                     onPinComplete = viewModel::onPinEntered,
                     onDismiss = viewModel::dismissPinDialog,
@@ -297,7 +298,7 @@ private fun Picker(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    state.error?.let { MarqueeErrorText(it) }
+                    state.error?.let { MarqueeErrorText(it.text()) }
                 }
                 Spacer(Modifier.height(GridGap))
                 if (state.isLoading && state.profiles.isEmpty()) {
@@ -321,7 +322,7 @@ private fun Picker(
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 ) {
                     MarqueeButton(
-                        text = "Sign out",
+                        text = "Sign out", // i18n-ignore
                         onClick = onSignOut,
                         kind = MarqueeButtonKind.Plain,
                         fullWidth = false,
@@ -448,7 +449,7 @@ private fun ProfileTile(
                             .clip(CircleShape)
                             .background(MarqueeColors.Error)
                             .clickable(role = Role.Button, onClick = onDelete)
-                            .semantics { contentDescription = "Delete ${profile.name}" },
+                            .semantics { contentDescription = "Delete ${profile.name}" }, // i18n-ignore
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
@@ -467,7 +468,7 @@ private fun ProfileTile(
             modifier = Modifier.padding(top = 10.dp, start = 4.dp, end = 4.dp),
         )
         if (isLastUsed) {
-            Text("Last used", color = MarqueeColors.InkTertiary, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+            Text("Last used", color = MarqueeColors.InkTertiary, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp)) // i18n-ignore
         }
     }
 }
@@ -479,7 +480,7 @@ private fun AddProfileTile(size: androidx.compose.ui.unit.Dp, enabled: Boolean, 
         Modifier
             .clickable(enabled = enabled, role = Role.Button, interactionSource = interaction, indication = null, onClick = onClick)
             .marqueePressHaptic(interaction)
-            .semantics(mergeDescendants = true) { contentDescription = "Add profile" },
+            .semantics(mergeDescendants = true) { contentDescription = "Add profile" }, // i18n-ignore
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -498,7 +499,7 @@ private fun AddProfileTile(size: androidx.compose.ui.unit.Dp, enabled: Boolean, 
         ) {
             Icon(Icons.Filled.Add, contentDescription = null, tint = MarqueeColors.InkTertiary, modifier = Modifier.size(size * 0.3f))
         }
-        Text(
+        Text( // i18n-ignore
             "Add profile",
             color = MarqueeColors.InkSecondary,
             fontSize = nameSize(size.value).sp,

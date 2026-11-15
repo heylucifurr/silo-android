@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.common.di
 
+import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
 import org.siloserver.silo.common.player.ActivePlayerHolder
@@ -105,8 +106,10 @@ val playerInfraModule = module {
                 .map { it.signedInServerId() }
                 .stateIn(probeScope, SharingStarted.Eagerly, registry.activeEntry.value.signedInServerId()),
             scope = probeScope,
+            // The account is part of the profile: two accounts on one server
+            // both have a `default` profile.
             profileSwitches = registry.activeEntry
-                .map { it?.id to it?.profileId?.takeIf(String::isNotBlank) }
+                .map { entry -> entry?.id to entry?.profileId?.takeIf(String::isNotBlank)?.let { "${entry.accountId}|$it" } }
                 .distinctUntilChanged()
                 .profileSwitches(),
             localRoute = org.siloserver.silo.network.localroute.LocalRoutes.state.active,
@@ -128,6 +131,7 @@ val playerInfraModule = module {
             libassBridge = get(),
             playbackAnalytics = get(),
             throughputMeter = get(),
+            sidecarSubtitleHttpDataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER),
         )
     }
     // Video starts send the bandwidth probe's estimate, and plan summaries the
@@ -166,18 +170,39 @@ val playerInfraModule = module {
     single {
         val userItemState = get<org.siloserver.silo.repository.port.UserItemStatePort>()
         val syncScheduler = get<org.siloserver.silo.common.data.sync.OutboxSyncScheduler>()
+        val tokenManager = get<TokenManager>()
         FinalPlaybackPositionWriter(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-            scopeProvider = { get<TokenManager>().snapshotCurrentScope() },
+            scopeProvider = { tokenManager.snapshotCurrentScope() },
         ) { snapshot ->
-            val written = userItemState.recordPosition(
-                snapshot.scope,
-                snapshot.contentId,
-                snapshot.fileId,
-                snapshot.positionSeconds,
-                snapshot.durationSeconds,
-            )
-            if (written) syncScheduler.requestSync()
+            val serverTrackedAtMs = snapshot.serverTrackedAtMs
+            if (serverTrackedAtMs != null) {
+                // Otherwise an older local sample outlives the server's answer:
+                // a finished title kept offering Resume at it (#842). Same scope
+                // check as recordPosition, so a switch since exit clears nothing.
+                val current = tokenManager.snapshotCurrentScope()
+                if (current != null &&
+                    current.serverId == snapshot.scope.serverId &&
+                    current.profileId == snapshot.scope.profileId &&
+                    current.credentialGenerationId == snapshot.scope.credentialGenerationId &&
+                    current.identityGeneration == snapshot.scope.identityGeneration
+                ) {
+                    userItemState.clearLocalPlaybackProgressBefore(
+                        listOf(snapshot.contentId),
+                        admittedAtMs = serverTrackedAtMs,
+                        identityGeneration = snapshot.scope.identityGeneration,
+                    )
+                }
+            } else {
+                val written = userItemState.recordPosition(
+                    snapshot.scope,
+                    snapshot.contentId,
+                    snapshot.fileId,
+                    snapshot.positionSeconds,
+                    snapshot.durationSeconds,
+                )
+                if (written) syncScheduler.requestSync()
+            }
         }
     }
 
@@ -240,7 +265,7 @@ val playerInfraModule = module {
     single<PlayerSettingsStore> {
         val registry = get<ServerRegistry>()
         val profileChangeSignal = registry.activeEntry
-            .map { it?.profileId }
+            .map { it?.accountId to it?.profileId }
             .distinctUntilChanged()
             .map { Unit }
         val serverChangeSignal = registry.activeEntry
@@ -262,6 +287,7 @@ val playerInfraModule = module {
             // server records as `device_id` for each override.
             getDeviceId = { get<DeviceMetadataProvider>().current()?.id },
             contractRevision = get(),
+            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
         )
     }
 
@@ -292,6 +318,7 @@ val playerInfraModule = module {
             getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
             getServerUrl = { get<TokenManager>().getServerUrl() },
             getDeviceMetadata = { get<DeviceMetadataProvider>().current() },
+            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
         )
     }
 
@@ -301,7 +328,7 @@ val playerInfraModule = module {
     single<SeekIntervalStore> {
         val registry = get<ServerRegistry>()
         val identityChanges = registry.activeEntry
-            .map { it?.url to it?.profileId }
+            .map { Triple(it?.url, it?.accountId, it?.profileId) }
             .distinctUntilChanged()
             .map { Unit }
         DefaultSeekIntervalStore(
@@ -310,6 +337,7 @@ val playerInfraModule = module {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
             getServerUrl = { get<TokenManager>().getServerUrl() },
+            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
             identityChanges = identityChanges,
         )
     }
@@ -321,7 +349,7 @@ val playerInfraModule = module {
     // Add Server → sign in → pick profile clears nothing on its own.
     single<EpisodeSpoilerStore> {
         val identityChanges = get<ServerRegistry>().activeEntry
-            .map { it?.url to it?.profileId }
+            .map { Triple(it?.url, it?.accountId, it?.profileId) }
             .distinctUntilChanged()
             .map { Unit }
         DefaultEpisodeSpoilerStore(
@@ -330,6 +358,29 @@ val playerInfraModule = module {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
             getServerUrl = { get<TokenManager>().getServerUrl() },
+            captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
+            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
+            identityChanges = identityChanges,
+        )
+    }
+
+    // App language (settings revision 28): applies the active profile's
+    // ui.app_language to the per-app language and writes a system-settings
+    // change back as this device's value. Resets on a server, account or
+    // profile change like the other settings stores.
+    single {
+        val identityChanges = get<ServerRegistry>().activeEntry
+            .map { Triple(it?.url, it?.accountId, it?.profileId) }
+            .distinctUntilChanged()
+            .map { Unit }
+        AppLanguageStore(
+            context = androidContext(),
+            repository = get<SettingsRepository>(),
+            // Off the main thread: it commits preferences synchronously.
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
+            getServerUrl = { get<TokenManager>().getServerUrl() },
+            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
             captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
             identityChanges = identityChanges,
         )
@@ -341,7 +392,7 @@ val playerInfraModule = module {
     single<TitleArtStore> {
         val registry = get<ServerRegistry>()
         val identityChanges = registry.activeEntry
-            .map { it?.url to it?.profileId }
+            .map { Triple(it?.url, it?.accountId, it?.profileId) }
             .distinctUntilChanged()
             .map { Unit }
         DefaultTitleArtStore(
@@ -357,7 +408,7 @@ val playerInfraModule = module {
     // continues from one detail page to the next one with the same theme.
     single {
         val identityChanges = get<ServerRegistry>().activeEntry
-            .map { it?.url to it?.profileId }
+            .map { Triple(it?.url, it?.accountId, it?.profileId) }
             .distinctUntilChanged()
             .drop(1)
             .map { Unit }
@@ -386,6 +437,7 @@ val playerInfraModule = module {
             episodeSpoilerStore = get(),
             titleArtStore = get(),
             hiddenLibrariesStore = get(),
+            appLanguageStore = get(),
             hasAuthenticatedProfile = {
                 !get<ProfileRepository>().getActiveProfileId().isNullOrBlank()
             },
@@ -417,13 +469,14 @@ val playerInfraModule = module {
     single {
         val registry = get<ServerRegistry>()
         val profileChangeSignal = registry.activeEntry
-            .map { it?.profileId }
+            .map { it?.accountId to it?.profileId }
             .distinctUntilChanged()
             .map { Unit }
         AudiobookSettingsStore(
             context = androidContext(),
             getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
             profileChangeSignal = profileChangeSignal,
+            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
         )
     }
 

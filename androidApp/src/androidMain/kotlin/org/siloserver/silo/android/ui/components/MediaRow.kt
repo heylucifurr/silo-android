@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.common.R as CommonR
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.imageLoader
@@ -176,7 +179,7 @@ fun MediaRow(
                 modifier = if (onExploreAllClick != null) {
                     Modifier
                         .clip(MaterialTheme.shapes.small)
-                        .clickable(onClickLabel = "Explore all", role = Role.Button, onClick = onExploreAllClick)
+                        .clickable(onClickLabel = stringResource(CommonR.string.rows_exploreAll), role = Role.Button, onClick = onExploreAllClick)
                 } else {
                     Modifier
                 },
@@ -343,7 +346,7 @@ fun MediaRow(
                             overlay = rowItem.overlay,
                             actions = cardActions(item),
                             overlayIcon = if (rowItem.isBook) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.PlayArrow,
-                            overlayContentDescription = if (rowItem.isBook) "Read" else "Play",
+                            overlayContentDescription = stringResource(if (rowItem.isBook) CommonR.string.shell_card_read else CommonR.string.common_play),
                             onOverlayClick = if (!rowItem.isBook && onItemPlay != null) {
                                 { onItemPlay(item) }
                             } else {
@@ -367,6 +370,7 @@ fun MediaRow(
                             actions = cardActions(item),
                             modifier = Modifier.animateItem(),
                             sharedContentId = item.contentId,
+                            widthIsExact = true,
                         )
                     }
                 }
@@ -390,17 +394,19 @@ private const val EXPLORE_ALL_KEY = "\u0000explore-all"
 /**
  * The row's last card: opens the row's full page. Same size and shape as the
  * row's cards (a poster or a 16:9 thumbnail), with an icon and the label.
+ * [width] overrides the card size for rows that resize their cards, such as
+ * a movie page's box set row.
  */
 @Composable
-private fun ExploreAllCard(cardStyle: CardStyle, onClick: () -> Unit) {
+internal fun ExploreAllCard(cardStyle: CardStyle, onClick: () -> Unit, width: Dp? = null) {
     val scale = LocalCardPresentation.current.posterSize.posterScale
-    val (width, aspectRatio, shape) = when (cardStyle) {
+    val (defaultWidth, aspectRatio, shape) = when (cardStyle) {
         CardStyle.Poster -> Triple(120.dp * scale, 2f / 3.3f, MaterialTheme.shapes.small)
         CardStyle.Backdrop -> Triple(280.dp * scale, 16f / 9f, RoundedCornerShape(10.dp))
     }
     Box(
         modifier = Modifier
-            .width(width)
+            .width(width ?: defaultWidth)
             .aspectRatio(aspectRatio)
             .clip(shape)
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
@@ -427,7 +433,7 @@ private fun ExploreAllCard(cardStyle: CardStyle, onClick: () -> Unit) {
                 )
             }
             Text(
-                text = "Explore all",
+                text = stringResource(CommonR.string.rows_exploreAll),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )

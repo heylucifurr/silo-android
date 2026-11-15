@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.i18n.uiText
+import org.siloserver.silo.common.i18n.text
 import android.app.Activity
 import android.content.ComponentName
 import android.content.pm.ActivityInfo
@@ -41,6 +43,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.stringResourceWithNames
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -87,6 +92,7 @@ import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.videoPlayerViewport
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
+import org.siloserver.silo.common.player.mountedPlaybackKey
 import org.siloserver.silo.common.player.videoMountToken
 import org.siloserver.silo.common.player.validatedColorRangeFallback
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
@@ -101,6 +107,7 @@ import org.siloserver.silo.common.player.video.PlaybackRuntimeCorrectionMetrics
 import org.siloserver.silo.common.player.video.PostResumeVideoStallDetector
 import org.siloserver.silo.common.player.isSubtitleSelected
 import org.siloserver.silo.common.player.renderableMountedTextTracks
+import org.siloserver.silo.common.player.isSubtitleSelectionApplied
 import org.siloserver.silo.common.player.video.VideoPlayerTrackEntry
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
@@ -114,7 +121,7 @@ import org.siloserver.silo.android.cast.SiloCastState
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.common.player.watchparty.IssuedSeekTracker
 import org.siloserver.silo.common.player.watchparty.WatchPartyPlayback
-import org.siloserver.silo.common.player.watchparty.watchPartyNoticeText
+import org.siloserver.silo.common.player.watchparty.localizedWatchPartyNotice
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyPanelSheet
 import org.siloserver.silo.android.ui.screens.watchparty.formatWatchPartyNames
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartyReconnectNotice
@@ -127,7 +134,7 @@ import org.siloserver.silo.watchtogether.RoomSession
 import org.siloserver.silo.watchtogether.WatchPartyAvailability
 import org.siloserver.silo.watchtogether.WatchPartyAvailabilityRepository
 import org.siloserver.silo.watchtogether.watchPartyEligibility
-import org.siloserver.silo.watchtogether.watchPartyErrorMessage
+import org.siloserver.silo.watchtogether.watchPartyErrorText
 import org.siloserver.silo.watchtogether.watchPartyInviteUrl
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -511,7 +518,7 @@ fun PlayerScreen(
                 snapshot == null || snapshot.roomId != id -> if (party.ended.value == null) exitPlayer()
                 snapshot.phase == RoomPhase.Lobby -> {
                     if (snapshot.selfRole != MemberRole.Host) {
-                        Toast.makeText(context, "The host stopped playback", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, context.getString(CommonR.string.player_watchParty_hostStoppedPlayback), Toast.LENGTH_SHORT).show()
                     }
                     exitRequested = true
                     viewModel.onExit()
@@ -545,17 +552,20 @@ fun PlayerScreen(
         val waitingFor = watchPartyWaitingNames(room)
         when {
             showRoomReconnect -> if (roomConnection.disconnectedAtMs == null) {
-                "Connecting to the party…"
+                stringResource(CommonR.string.player_watchParty_connecting)
             } else {
-                "Reconnecting to the party…"
+                stringResource(CommonR.string.watchParty_player_reconnecting)
             }
             !room.hostConnected && room.selfRole != MemberRole.Host ->
-                "The host lost connection. The party ends in two minutes unless the host returns."
-            roomCatchingUp -> "Catching up to the party"
+                stringResource(CommonR.string.player_watchParty_hostLostConnection)
+            roomCatchingUp -> stringResource(CommonR.string.player_watchParty_catchingUp)
             room.playbackState == RoomPlaybackState.Waiting -> if (waitingFor.isEmpty()) {
-                "Syncing playback"
+                stringResource(CommonR.string.player_watchParty_syncing)
             } else {
-                "Syncing playback · Waiting for ${formatWatchPartyNames(waitingFor)}"
+                stringResourceWithNames(
+                    CommonR.string.player_watchParty_syncingWaitingFor,
+                    formatWatchPartyNames(waitingFor),
+                )
             }
             else -> null
         }
@@ -568,7 +578,7 @@ fun PlayerScreen(
             val leftBehind = watchPartyLeftBehindNames(previous, next)
             if (leftBehind.isNotEmpty()) {
                 roomEventNotice = SystemClock.elapsedRealtime() to
-                    "Continuing without ${formatWatchPartyNames(leftBehind)}"
+                    context.getString(CommonR.string.player_watchParty_continuingWithout, formatWatchPartyNames(leftBehind))
             }
             previous = next
         }
@@ -578,7 +588,8 @@ fun PlayerScreen(
         var wasCatchingUp = party.catchingUp.value
         party.catchingUp.collect { catchingUp ->
             if (catchingUp && !wasCatchingUp) {
-                roomEventNotice = SystemClock.elapsedRealtime() to "The party kept playing"
+                roomEventNotice = SystemClock.elapsedRealtime() to
+                    context.getString(CommonR.string.player_watchParty_keptPlaying)
             }
             wasCatchingUp = catchingUp
         }
@@ -598,7 +609,7 @@ fun PlayerScreen(
     LaunchedEffect(watchParty) {
         val party = watchParty ?: return@LaunchedEffect
         party.notices.collect { notice ->
-            Toast.makeText(context, watchPartyNoticeText(notice), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, context.localizedWatchPartyNotice(notice), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -991,6 +1002,9 @@ fun PlayerScreen(
         }
     }
 
+    // The notification's second line, in the app language when the mount reads it.
+    val mediaSubtitle = uiState.displaySubtitle()
+
     // Set up the media item when stream URL becomes available
     LaunchedEffect(
         videoBackend,
@@ -1040,7 +1054,7 @@ fun PlayerScreen(
                     ?: uiState.committedSubtitleIdentity,
             ),
             title = uiState.title.ifBlank { null },
-            subtitle = uiState.subtitle.ifBlank { null },
+            subtitle = mediaSubtitle.ifBlank { null },
             artworkUrl = uiState.artworkUrl,
             startPositionSeconds = uiState.startPosition,
             timelineOffsetSeconds = plan?.timeline?.timelineOffsetSeconds ?: 0.0,
@@ -1059,16 +1073,14 @@ fun PlayerScreen(
             PlaybackRuntimeCorrectionMetrics.reset()
             dvSanitizerReported = false
             startupStallDetector.onMounted(
-                sessionKey = "${uiState.sessionId}:$effectiveStreamUrl:${plan?.planId.orEmpty()}:" +
-                    "${plan?.decisionTrace?.size ?: 0}:${uiState.mediaMountGeneration}",
+                sessionKey = mountedPlaybackKey(uiState.sessionId, effectiveStreamUrl, plan, uiState.mediaMountGeneration),
                 playMethod = playMethod,
                 startPositionMs = mediaSpec.startPositionMs,
                 nowMs = SystemClock.elapsedRealtime(),
                 clientTransformations = mediaSpec.transformations,
             )
             postResumeStallDetector.onMounted(
-                "${uiState.sessionId}:$effectiveStreamUrl:${plan?.planId.orEmpty()}:" +
-                    "${plan?.decisionTrace?.size ?: 0}:${uiState.mediaMountGeneration}",
+                mountedPlaybackKey(uiState.sessionId, effectiveStreamUrl, plan, uiState.mediaMountGeneration),
             )
         }
         viewModel.onSubtitleMediaMountChanging()
@@ -1123,7 +1135,7 @@ fun PlayerScreen(
                     ?: uiState.committedSubtitleIdentity,
             ),
             title = uiState.title.ifBlank { null },
-            subtitle = uiState.subtitle.ifBlank { null },
+            subtitle = mediaSubtitle.ifBlank { null },
             artworkUrl = uiState.artworkUrl,
             startPositionSeconds = uiState.startPosition,
             timelineOffsetSeconds = plan?.timeline?.timelineOffsetSeconds ?: 0.0,
@@ -1307,8 +1319,7 @@ fun PlayerScreen(
                     if (watchParty != null) sampleRoomEngine(controller)
                     val live = viewModel.uiState.value
                     val key = live.sessionId?.let { sessionId ->
-                        "$sessionId:${live.streamUrl}:${live.playbackPlan?.planId.orEmpty()}:" +
-                            "${live.playbackPlan?.decisionTrace?.size ?: 0}:${live.mediaMountGeneration}"
+                        mountedPlaybackKey(sessionId, live.streamUrl, live.playbackPlan, live.mediaMountGeneration)
                     }
                     if (key != null) {
                         val rendered = (activePlayerHolder.player.value as? androidx.media3.exoplayer.ExoPlayer)
@@ -1408,6 +1419,11 @@ fun PlayerScreen(
                     val backend = videoBackend ?: return
                     if (!viewModel.isCurrentSubtitleMount(mount)) return
                     val currentTracks = backend.player.currentTracks
+                    viewModel.onMountedTextTracksChanged(
+                        mount = mount,
+                        present = currentTracks.containsType(androidx.media3.common.C.TRACK_TYPE_TEXT),
+                        renderable = renderableMountedTextTracks(currentTracks),
+                    )
                     // A downloaded file's own text tracks are only known now;
                     // this completes its subtitle menu and runs auto-selection
                     // before the selection below reads the live state.
@@ -1423,12 +1439,15 @@ fun PlayerScreen(
                     val selected = isSubtitleSelected(currentTracks, targetIdentity)
                     if (selected) viewModel.onMountedSubtitleSelected()
                     if (pendingIdentity != null) {
+                        // Off is applied with no text track selected, which
+                        // `selected` above never reports.
+                        val applied = isSubtitleSelectionApplied(currentTracks, pendingIdentity)
                         viewModel.onPendingSubtitleMountResult(
                             mount = mount,
                             identity = pendingIdentity,
-                            selected = selected,
+                            selected = applied,
                             snapshotKey = media3TextTrackSnapshotKey(currentTracks),
-                            settled = backend.player.playbackState == Player.STATE_READY && (selected || !accepted),
+                            settled = backend.player.playbackState == Player.STATE_READY && (applied || !accepted),
                         )
                     }
                 }
@@ -1463,15 +1482,13 @@ fun PlayerScreen(
         uiState.sessionId,
         uiState.streamUrl,
         uiState.playMethod,
-        uiState.playbackPlan?.planId,
         uiState.playbackPlan?.decisionTrace?.size,
         uiState.mediaMountGeneration,
     ) {
         val controller = mediaController ?: return@LaunchedEffect
         val sessionId = uiState.sessionId ?: return@LaunchedEffect
         val streamUrl = uiState.streamUrl ?: return@LaunchedEffect
-        val sessionKey = "$sessionId:$streamUrl:${uiState.playbackPlan?.planId.orEmpty()}:" +
-            "${uiState.playbackPlan?.decisionTrace?.size ?: 0}:${uiState.mediaMountGeneration}"
+        val sessionKey = mountedPlaybackKey(sessionId, streamUrl, uiState.playbackPlan, uiState.mediaMountGeneration)
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 val decoderCounters = (sessionPlayer as? androidx.media3.exoplayer.ExoPlayer)?.videoDecoderCounters
@@ -1674,6 +1691,12 @@ fun PlayerScreen(
         val backend = videoBackend ?: return@LaunchedEffect
         val mount = mountedSubtitleMount
         if (!viewModel.isCurrentSubtitleMount(mount)) return@LaunchedEffect
+        // Tracks published before this mount was applied reached no callback for it.
+        viewModel.onMountedTextTracksChanged(
+            mount = mount,
+            present = backend.player.currentTracks.containsType(androidx.media3.common.C.TRACK_TYPE_TEXT),
+            renderable = renderableMountedTextTracks(backend.player.currentTracks),
+        )
         val pendingIdentity = uiState.localSubtitleMountIdentity
         val targetIdentity = pendingIdentity ?: uiState.committedSubtitleIdentity
         val selectedIndex = resolveMobileSubtitleOrdinal(targetIdentity, uiState.subtitleTracks)
@@ -1700,6 +1723,16 @@ fun PlayerScreen(
             }
         } else {
             backend.selectSubtitle(subtitleTrackEntry(uiState.subtitleTracks, selectedIndex))
+            if (pendingIdentity == SubtitleIdentity.Off) {
+                // Off ahead of its replan: a local switch on the playing stream.
+                viewModel.onPendingSubtitleMountResult(
+                    mount = mount,
+                    identity = pendingIdentity,
+                    selected = isSubtitleSelectionApplied(backend.player.currentTracks, pendingIdentity),
+                    snapshotKey = media3TextTrackSnapshotKey(backend.player.currentTracks),
+                    settled = false,
+                )
+            }
         }
     }
 
@@ -1779,7 +1812,7 @@ fun PlayerScreen(
                     modifier = Modifier.padding(32.dp),
                 ) {
                     Text(
-                        text = uiState.error ?: "Unknown error",
+                        text = uiState.error?.text() ?: stringResource(CommonR.string.player_error_unknown),
                         color = Color.White,
                         style = MaterialTheme.typography.bodyLarge,
                     )
@@ -1787,10 +1820,10 @@ fun PlayerScreen(
                     // Try Anyway escape hatch; generic errors keep the bare message.
                     if (uiState.serverUnreachable) {
                         Button(onClick = { viewModel.retryServerReachability() }) {
-                            Text("Retry")
+                            Text(stringResource(CommonR.string.common_retry))
                         }
                         OutlinedButton(onClick = { viewModel.playIgnoringServerReachability() }) {
-                            Text("Try Anyway")
+                            Text(stringResource(CommonR.string.player_tryAnyway))
                         }
                     }
                 }
@@ -2128,7 +2161,7 @@ fun PlayerScreen(
                     modifier = Modifier.padding(start = 14.dp, end = 4.dp),
                 ) {
                     Text(
-                        text = "Playback keeps stopping. Lower the quality?",
+                        text = stringResource(CommonR.string.player_watchParty_lowerQualityPrompt),
                         color = Color.White,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f, fill = false),
@@ -2136,8 +2169,8 @@ fun PlayerScreen(
                     TextButton(onClick = {
                         lowerQualityDeclined = true
                         viewModel.lowerRoomQuality()
-                    }) { Text("Lower") }
-                    TextButton(onClick = { lowerQualityDeclined = true }) { Text("Not now") }
+                    }) { Text(stringResource(CommonR.string.player_watchParty_lowerQuality)) }
+                    TextButton(onClick = { lowerQualityDeclined = true }) { Text(stringResource(CommonR.string.player_watchParty_lowerQualityDecline)) }
                 }
             }
         }
@@ -2179,7 +2212,7 @@ fun PlayerScreen(
                     .clickable { viewModel.dismissVersionSwitchMessage() },
             ) {
                 Text(
-                    text = message,
+                    text = message.text(),
                     color = Color.White,
                     fontSize = 13.sp,
                     lineHeight = 17.sp,
@@ -2217,7 +2250,7 @@ fun PlayerScreen(
                     if (result !is ApiResult.Success) {
                         Toast.makeText(
                             context,
-                            watchPartyErrorMessage(result, "Couldn't return everyone to the lobby."),
+                            watchPartyErrorText(result, uiText(CommonR.string.player_watchParty_returnToLobbyFailed)).text(context),
                             Toast.LENGTH_SHORT,
                         ).show()
                     }

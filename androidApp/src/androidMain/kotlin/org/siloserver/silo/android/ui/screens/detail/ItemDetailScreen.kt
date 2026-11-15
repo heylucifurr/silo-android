@@ -1,5 +1,9 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.i18n.text
+import androidx.compose.ui.res.stringResource
+import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.parentPoster
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
@@ -80,6 +84,7 @@ import org.siloserver.silo.common.downloads.DownloadOpenTarget
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.playback.detailPlaybackFileId
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.model.ebook.chooseEbookVersion
@@ -90,6 +95,8 @@ import org.siloserver.silo.model.download.labelFor
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.network.ServerRegistry
 import org.koin.compose.koinInject
+import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
+import org.siloserver.silo.common.player.networkPreferredQualityFlow
 import org.siloserver.silo.common.ui.OnViewerAccessChanged
 import org.siloserver.silo.network.AccessChangeSignals
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
@@ -100,6 +107,10 @@ import org.siloserver.silo.common.thememusic.ThemeMusicService
 import org.siloserver.silo.model.catalog.ThemeSelection
 import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
 import org.siloserver.silo.model.catalog.pendingEpisodeTranslationLanguage
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import org.siloserver.silo.android.cast.engagedStatus
+import org.siloserver.silo.android.ui.components.SiloMenuHeader
 
 internal data class SeriesDetailRedirect(
     val seriesContentId: String,
@@ -154,8 +165,9 @@ fun ItemDetailScreen(
     onBackClick: () -> Unit,
     /** Content, file, whether the viewer picked that file's version, audio, subtitle, resume position. */
     onPlayClick: (String, Int?, Boolean, Int?, Int?, Double?) -> Unit,
-    onItemDetailClick: (String) -> Unit,
-    onEpisodeDetailClick: (String) -> Unit = onItemDetailClick,
+    /** A title picked from the "More like this" rail. */
+    onSimilarItemClick: (String) -> Unit,
+    onEpisodeDetailClick: (String) -> Unit,
     onPersonClick: (String) -> Unit,
     onSeriesClick: (String) -> Unit,
     onSeriesDetailReplace: (String, Int, String?) -> Unit,
@@ -176,6 +188,10 @@ fun ItemDetailScreen(
     onOpenCastRemote: () -> Unit = {},
     // Plays the first pick of a shuffle started from the series overflow menu.
     onShuffleStarted: (org.siloserver.silo.model.shuffle.Shuffle) -> Unit = {},
+    /** Opens a box set's page from a movie's box set row. */
+    onBoxSetClick: (boxSetId: String, libraryId: String) -> Unit = { _, _ -> },
+    /** Opens a movie from a box set row, scoped to the box set's library. */
+    onBoxSetMovieClick: (contentId: String, libraryId: String) -> Unit,
     viewModel: ItemDetailViewModel,
     modifier: Modifier = Modifier,
 ) {
@@ -203,6 +219,7 @@ fun ItemDetailScreen(
     val siloCastState by siloCastController.state.collectAsState()
     var showRemoteTargetPicker by remember { mutableStateOf(false) }
     var remoteMenuExpanded by remember { mutableStateOf(false) }
+    val remoteStatus = siloCastState.engagedStatus()
 
     LaunchedEffect(state.selectedEpisodeContentId) {
         if (state.selectedEpisodeContentId != null) viewModel.ensureSelectedEpisodeDetailLoaded()
@@ -266,19 +283,24 @@ fun ItemDetailScreen(
         }
     }
     LaunchedEffect(Unit) {
-        viewModel.downloadFailureMessages.collect { message ->
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        viewModel.downloadFailureMessages.collect { failure ->
+            Toast.makeText(context, failure.text(context), Toast.LENGTH_LONG).show()
         }
     }
 
     val downloadStorage: DownloadStorage = koinInject()
     val serverRegistry: ServerRegistry = koinInject()
     // The auto-version PREVIEW must name the version playback will actually
-    // pick, which depends on the user's preferred quality (see
-    // MobileVideoPlaybackStarter). Read it so the Video/Audio/Subtitle rows
-    // describe the real file rather than defaulting to versions[0].
+    // pick, which depends on the preferred quality for the current network
+    // (the cellular one on mobile data or a metered network, as
+    // MobileVideoPlaybackStarter picks it). Read it so the Video/Audio/Subtitle
+    // rows describe the real file rather than defaulting to versions[0].
     val playerSettingsStore: PlayerSettingsStore = koinInject()
-    val preferredQuality by playerSettingsStore.preferredQualityFlow.collectAsState(initial = null)
+    val playbackNetwork: PlaybackNetworkEvidenceProvider = koinInject()
+    val preferredQuality by remember(playerSettingsStore, playbackNetwork) {
+        playerSettingsStore.networkPreferredQualityFlow(playbackNetwork.updates)
+    }.collectAsState(initial = null)
+    LaunchedEffect(preferredQuality) { viewModel.onPreferredQualityChanged(preferredQuality) }
     // Server capability gates which quality presets the picker may offer
     // (issue #20 GAP 4). Until it loads (or if the fetch fails) we optimistically
     // offer every preset; the server still rejects a disallowed quality.
@@ -307,7 +329,7 @@ fun ItemDetailScreen(
         } else {
             Toast.makeText(
                 context,
-                "Storage permission is required to save public downloads on this Android version.",
+                context.getString(CommonR.string.detail_storagePermissionRequired),
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -373,6 +395,7 @@ fun ItemDetailScreen(
     fun localDownloadFor(fileId: Int) =
         downloadStorage.locateLocalMedia(
             serverId = serverRegistry.activeServerId.value ?: DownloadEnqueuer.DEFAULT_SERVER_ID,
+            accountId = serverRegistry.activeAccountId.value.orEmpty(),
             profileId = serverRegistry.activeEntry.value?.profileId ?: DownloadEnqueuer.DEFAULT_PROFILE_ID,
             fileId = fileId,
         )
@@ -386,7 +409,7 @@ fun ItemDetailScreen(
             container = version.container,
         )
         if (target == null || !openDownloadTargetInExternalApp(context, target)) {
-            Toast.makeText(context, "No app found to open this file.", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, context.getString(CommonR.string.detail_noAppToOpenFile), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -431,16 +454,18 @@ fun ItemDetailScreen(
 
             branch == "error" -> {
                 ErrorView(
-                    message = state.error ?: "Something went wrong",
+                    message = state.error?.text() ?: stringResource(CommonR.string.status_errorGeneric),
                     onRetry = { viewModel.loadDetail() },
                 )
             }
 
             else -> {
                 val detail = state.detail ?: return@Crossfade
+                val resources = localizedResources()
                 val metadataAiStore: MetadataAiFeatureStore = koinInject()
                 val metadataAiStatus by metadataAiStore.status.collectAsState()
                 val translationPhase by viewModel.translationPhase.collectAsState()
+                val translatingSeasonContentId by viewModel.translatingSeasonContentId.collectAsState()
                 val translationEligible = metadataAiStatus.onView != MetadataAiOnView.Off &&
                     detail.pendingTranslationLanguage != null
                 // `auto` on-view mode fires once per (content, language); the
@@ -495,18 +520,10 @@ fun ItemDetailScreen(
                         }
                         ?: state.selectedVersionIndex
                 }
-                val explicitFileId = detail.versions
-                    .getOrNull(effectiveSelectedVersionIndex)
-                    ?.fileId
-                    ?.takeIf { state.hasExplicitVersionSelection }
                 val explicitAudioIndex = state.selectedAudioIndex
                     .takeIf { state.hasExplicitAudioSelection }
                 val explicitSubtitleIndex = state.selectedSubtitleIndex
                     .takeIf { state.hasExplicitSubtitleSelection }
-                val playbackFileId = explicitFileId ?: detail.versions
-                    .getOrNull(effectiveSelectedVersionIndex)
-                    ?.fileId
-                    ?.takeIf { state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection }
                 val effectiveAudiobookFileId = detail.versions
                     .getOrNull(effectiveSelectedVersionIndex)
                     ?.fileId
@@ -660,7 +677,7 @@ fun ItemDetailScreen(
                             ep.userData?.played != true
                         } ?: state.episodes.firstOrNull()
                         val nextEpisodeLabel = nextEpisode?.let { ep ->
-                            "S${ep.seasonNumber}·E${ep.episodeNumber}"
+                            episodeCode(resources, ep.seasonNumber, ep.episodeNumber)
                         }
                         val episodeDownloadRecords by viewModel.downloads.collectAsState()
                         // Series-level roll-up across ALL seasons (state.allEpisodeFileIds
@@ -712,21 +729,22 @@ fun ItemDetailScreen(
                         val selectedEpisodeVersions = selectedEpisodeDetail?.versions.orEmpty()
                         val selectedEpisodeVersionIndex = detailDisplayVersionIndex(
                             versions = selectedEpisodeVersions,
+                            variants = selectedEpisodeDetail?.playbackVariants.orEmpty(),
                             explicitIndex = state.selectedVersionIndex
                                 .coerceIn(0, selectedEpisodeVersions.lastIndex.coerceAtLeast(0))
                                 .takeIf { state.hasExplicitVersionSelection },
-                            lastFileId = selectedEpisodeDetail?.userData?.lastFileId,
+                            editionId = state.selectedEditionId,
+                            userData = selectedEpisodeDetail?.userData,
                             preferredQuality = preferredQuality,
                             fallbackIndex = 0,
                         )
-                        val selectedEpisodeFileId = selectedEpisodeDetail?.versions
-                            ?.getOrNull(selectedEpisodeVersionIndex)
-                            ?.fileId
-                            ?.takeIf {
-                                state.hasExplicitVersionSelection ||
-                                    state.hasExplicitAudioSelection ||
-                                    state.hasExplicitSubtitleSelection
-                            }
+                        val selectedEpisodeDisplayed = selectedEpisodeVersions.getOrNull(selectedEpisodeVersionIndex)
+                        val selectedEpisodeFileId = detailPlaybackFileId(
+                            displayed = selectedEpisodeDisplayed,
+                            pinned = state.hasExplicitVersionSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
+                            lastFileId = selectedEpisodeDetail?.userData?.lastFileId,
+                        )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
                             ?.getOrNull(selectedEpisodeVersionIndex)
                         val episodeDownloadState = detailDownloadStateFor(
@@ -741,6 +759,7 @@ fun ItemDetailScreen(
                             seriesResume
                         }
                         SeriesDetailContent(
+                            translatingSeasonContentId = translatingSeasonContentId,
                             translation = translationSlot,
                             detail = detail,
                             similarItems = state.similarItems,
@@ -757,11 +776,13 @@ fun ItemDetailScreen(
                             isLoadingSelectedEpisodeDetail = state.isLoadingSelectedEpisodeDetail,
                             selectedVersionIndex = selectedEpisodeVersionIndex,
                             isAutoVersion = !state.hasExplicitVersionSelection,
+                            preferredQuality = preferredQuality,
                             selectedAudioIndex = state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                             selectedSubtitleIndex = state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
                             onVersionSelected = { index ->
                                 if (index == null) viewModel.selectAutoVersion() else viewModel.selectVersion(index)
                             },
+                            onEditionSelected = viewModel::selectEdition,
                             onAudioSelected = { index ->
                                 if (index == null) {
                                     viewModel.selectAutoAudioTrack()
@@ -781,7 +802,7 @@ fun ItemDetailScreen(
                                     guardedPlay(
                                         it.contentId,
                                         selectedEpisodeFileId,
-                                        state.hasExplicitVersionSelection,
+                                        state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                         state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                                         state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
                                         selectedEpisodeResume,
@@ -803,7 +824,7 @@ fun ItemDetailScreen(
                                         guardedPlay(
                                             ep.contentId,
                                             selectedEpisodeFileId,
-                                            state.hasExplicitVersionSelection,
+                                            state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                             state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                                             state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
                                             0.0,
@@ -853,7 +874,7 @@ fun ItemDetailScreen(
                             onWatchlistClick = { viewModel.toggleWatchlist() },
                             onToggleWatched = { viewModel.toggleWatched() },
                             onPersonClick = onPersonClick,
-                            onItemDetailClick = onItemDetailClick,
+                            onSimilarItemClick = onSimilarItemClick,
                             onPlayExtra = { extra ->
                                 guardedPlay(extra.contentId, extra.fileId, false, null, null, 0.0)
                             },
@@ -906,6 +927,8 @@ fun ItemDetailScreen(
                                     WatchPartyItem(
                                         contentId = episode.contentId,
                                         contentType = "episode",
+                                        // The party item is sent to the server and shown to
+                                        // every member, so its fallback text stays English data.
                                         title = episode.title?.takeIf { it.isNotBlank() }
                                             ?: "Episode ${episode.episodeNumber}",
                                         subtitle = "${detail.title} · S${episode.seasonNumber}·E${episode.episodeNumber}",
@@ -967,12 +990,20 @@ fun ItemDetailScreen(
                         // does the same.
                         val videoDisplayVersionIndex = detailDisplayVersionIndex(
                             versions = detail.versions,
+                            variants = detail.playbackVariants,
                             explicitIndex = effectiveSelectedVersionIndex.takeIf { state.hasExplicitVersionSelection },
-                            lastFileId = detail.userData?.lastFileId,
+                            editionId = state.selectedEditionId,
+                            userData = detail.userData,
                             preferredQuality = preferredQuality,
                             fallbackIndex = effectiveSelectedVersionIndex,
                         )
                         val selectedVersion = detail.versions.getOrNull(videoDisplayVersionIndex)
+                        val playbackFileId = detailPlaybackFileId(
+                            displayed = selectedVersion,
+                            pinned = state.hasExplicitVersionSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
+                            lastFileId = detail.userData?.lastFileId,
+                        )
                         val selectedLocalDownload = selectedVersion?.let { version ->
                             localDownloadFor(version.fileId)
                         }
@@ -987,18 +1018,22 @@ fun ItemDetailScreen(
                             translation = translationSlot,
                             detail = state.withPickedSeriesChoices(detail),
                             similarItems = state.similarItems,
+                            boxSet = state.boxSet,
+                            onOpenBoxSet = { boxSet -> onBoxSetClick(boxSet.id, boxSet.libraryId) },
+                            onBoxSetMovieClick = onBoxSetMovieClick,
                             portraitArtwork = portraitArtwork,
                             isFavorite = state.isFavorite,
                             isInWatchlist = state.isInWatchlist,
                             selectedVersionIndex = videoDisplayVersionIndex,
                             isAutoVersion = !state.hasExplicitVersionSelection,
+                            preferredQuality = preferredQuality,
                             selectedAudioIndex = explicitAudioIndex,
                             selectedSubtitleIndex = explicitSubtitleIndex,
                             onPlayClick = {
                                 guardedPlay(
                                     detail.contentId,
                                     playbackFileId,
-                                    explicitFileId != null,
+                                    state.hasExplicitVersionSelection && playbackFileId != null,
                                     explicitAudioIndex,
                                     explicitSubtitleIndex,
                                     movieResume,
@@ -1009,7 +1044,7 @@ fun ItemDetailScreen(
                                     guardedPlay(
                                         detail.contentId,
                                         playbackFileId,
-                                        explicitFileId != null,
+                                        state.hasExplicitVersionSelection && playbackFileId != null,
                                         explicitAudioIndex,
                                         explicitSubtitleIndex,
                                         0.0,
@@ -1023,6 +1058,7 @@ fun ItemDetailScreen(
                             onVersionSelected = { index ->
                                 if (index != null) viewModel.selectVersion(index) else viewModel.selectAutoVersion()
                             },
+                            onEditionSelected = viewModel::selectEdition,
                             onAudioSelected = { index ->
                                 if (index != null) {
                                     viewModel.selectAudioTrack(index, selectedVersion)
@@ -1038,7 +1074,7 @@ fun ItemDetailScreen(
                                 }
                             },
                             onPersonClick = onPersonClick,
-                            onItemDetailClick = onItemDetailClick,
+                            onSimilarItemClick = onSimilarItemClick,
                             onPlayExtra = { extra ->
                                 guardedPlay(extra.contentId, extra.fileId, false, null, null, 0.0)
                             },
@@ -1092,6 +1128,7 @@ fun ItemDetailScreen(
                                             listOfNotNull(
                                                 detail.seriesTitle?.takeIf { value -> value.isNotBlank() },
                                                 detail.seasonNumber?.let { season ->
+                                                    // Sent to the server for the party: English data.
                                                     detail.episodeNumber?.let { episode -> "S$season·E$episode" }
                                                 },
                                             ).joinToString(" · ").ifBlank { null }
@@ -1151,10 +1188,10 @@ fun ItemDetailScreen(
 
         pendingCancelDownloadAction?.let { confirmAction ->
             SiloConfirmDialog(
-                title = "Cancel download?",
-                body = "The partially downloaded data will be discarded.",
-                confirmLabel = "Discard Download",
-                dismissLabel = "Keep Download",
+                title = stringResource(CommonR.string.detail_cancelDownload_title),
+                body = stringResource(CommonR.string.detail_cancelDownload_body),
+                confirmLabel = stringResource(CommonR.string.detail_cancelDownload_discard),
+                dismissLabel = stringResource(CommonR.string.detail_cancelDownload_keep),
                 onConfirm = {
                     pendingCancelDownloadAction = null
                     confirmAction()
@@ -1191,11 +1228,12 @@ fun ItemDetailScreen(
                                 SiloOverlayPillSurface
                             },
                         )
-                        .border(1.dp, SiloNavPillBorder, CircleShape),
+                        .border(1.dp, SiloNavPillBorder, CircleShape)
+                        .semantics { remoteStatus?.let { stateDescription = it } },
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.SettingsRemote,
-                        contentDescription = "Remote Control",
+                        contentDescription = stringResource(CommonR.string.detail_remoteControl),
                         tint = Color.White,
                     )
                 }
@@ -1203,15 +1241,16 @@ fun ItemDetailScreen(
                     expanded = remoteMenuExpanded,
                     onDismissRequest = { remoteMenuExpanded = false },
                 ) {
+                    remoteStatus?.let { SiloMenuHeader(title = it) }
                     SiloDropdownMenuItem(
-                        text = { Text("Remote Control") },
+                        text = { Text(stringResource(CommonR.string.detail_remoteControl)) },
                         onClick = {
                             remoteMenuExpanded = false
                             onOpenCastRemote()
                         },
                     )
                     SiloDropdownMenuItem(
-                        text = { Text("Choose TV") },
+                        text = { Text(stringResource(CommonR.string.detail_chooseTv)) },
                         onClick = {
                             remoteMenuExpanded = false
                             showRemoteTargetPicker = true
@@ -1220,7 +1259,7 @@ fun ItemDetailScreen(
                     HorizontalDivider()
                     SiloDropdownMenuItem(
                         text = {
-                            Text("Turn Off Control Mode", color = MaterialTheme.colorScheme.error)
+                            Text(stringResource(CommonR.string.detail_turnOffControlMode), color = MaterialTheme.colorScheme.error)
                         },
                         onClick = {
                             remoteMenuExpanded = false

@@ -60,6 +60,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.common.ui.marquee.MarqueeProfileAvatar
 import org.siloserver.silo.common.ui.marquee.MarqueeScene
@@ -172,7 +173,7 @@ fun TvProfileSelectionScreen(
         // pick, and nothing hidden left for the remote to press.
         state.openingOnlyProfile -> MarqueeScrim(MarqueeScrimStyle.Ambient)
         state.error != null && state.profiles.isEmpty() -> TvErrorScreen(
-            message = state.error!!,
+            message = state.error!!.text(),
             onRetry = viewModel::loadProfiles,
         )
         else -> {
@@ -191,7 +192,7 @@ fun TvProfileSelectionScreen(
                 ) {
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = "Who's watching?",
+                        text = "Who's watching?", // i18n-ignore
                         fontSize = 32.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = (-0.8).sp,
@@ -271,7 +272,7 @@ fun TvProfileSelectionScreen(
 
                     if (state.error != null) {
                         Text(
-                            text = state.error!!,
+                            text = state.error!!.text(),
                             fontSize = 14.sp,
                             color = MarqueeColors.Error,
                             modifier = Modifier.padding(top = 18.dp),
@@ -293,7 +294,7 @@ fun TvProfileSelectionScreen(
                             )
                         }
                         TvMarqueeButton(
-                            text = "Sign out",
+                            text = "Sign out", // i18n-ignore
                             onClick = onSignOut,
                             kind = TvMarqueeButtonKind.Glass,
                             compact = true,
@@ -311,7 +312,7 @@ fun TvProfileSelectionScreen(
     if (pinProfile != null) {
         TvPinEntryDialog(
             profile = pinProfile,
-            errorMessage = state.pinError,
+            errorMessage = state.pinError?.text(),
             isVerifying = state.isVerifyingPin,
             prompt = if (state.pinForManagement) "Enter this PIN to manage profiles" else "Enter your PIN",
             onPinEntered = viewModel::onPinEntered,
@@ -506,7 +507,7 @@ private fun TvProfileTile(
         // primary_profile_protected), so don't offer it.
         if (manageMode && !profile.isPrimary) {
             TvMarqueeButton(
-                text = "Delete",
+                text = "Delete", // i18n-ignore
                 onClick = onDelete,
                 kind = TvMarqueeButtonKind.Plain,
                 compact = true,
@@ -533,7 +534,7 @@ private fun TvAddProfileTile(onClick: () -> Unit, modifier: Modifier = Modifier)
                     indication = null,
                     onClick = onClick,
                 )
-                .semantics { contentDescription = "Add profile" }
+                .semantics { contentDescription = "Add profile" } // i18n-ignore
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .focusRing(focused)
                 .size(ProfileAvatarSize)
@@ -556,7 +557,7 @@ private fun TvAddProfileTile(onClick: () -> Unit, modifier: Modifier = Modifier)
             )
         }
         Text(
-            text = "Add profile",
+            text = "Add profile", // i18n-ignore
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = MarqueeColors.Ink.copy(alpha = if (focused) 1f else 0.62f),

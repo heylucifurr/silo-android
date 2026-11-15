@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +48,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
@@ -70,6 +74,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.pairing.PairingReceiver
 import org.siloserver.silo.common.pairing.PairingReceiverStatus
 import org.siloserver.silo.common.pairing.TvPairingAdvertiser
@@ -78,7 +85,6 @@ import org.siloserver.silo.common.ui.marquee.MarqueeScene
 import org.siloserver.silo.common.ui.marquee.marqueeShake
 import org.siloserver.silo.common.ui.marquee.SignInHandoff
 import org.siloserver.silo.model.auth.SignInProvider
-import org.siloserver.silo.tv.R
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeBody
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButton
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButtonKind
@@ -119,6 +125,8 @@ fun TvLoginScreen(
     onCreateAccount: () -> Unit = {},
     signupEnabled: Boolean = false,
     sessionExpired: Boolean = false,
+    /** The saved account being signed in again: the password form opens with it filled in. */
+    prefillUsername: String? = null,
     viewModel: TvLoginViewModel = koinViewModel(parameters = { parametersOf(sessionExpired) }),
     pairingReceiver: PairingReceiver = koinInject(),
     pairingAdvertiser: TvPairingAdvertiser = koinInject(),
@@ -149,6 +157,12 @@ fun TvLoginScreen(
     // the form doesn't come back by itself if passwords are turned on again.
     LaunchedEffect(state.passwordAvailable) {
         if (!state.passwordAvailable) showPasswordForm = false
+    }
+    // Sign in again for a saved account: its username is already known.
+    LaunchedEffect(prefillUsername) {
+        val username = prefillUsername?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (state.username.isBlank()) viewModel.onUsernameChanged(username)
+        showPasswordForm = true
     }
 
     // Stop polling in the background (or under the screensaver); poll at once,
@@ -212,7 +226,12 @@ fun TvLoginScreen(
     }
     // Back steps out of the password form and the nearby-phone panel instead
     // of leaving the app.
-    BackHandler(enabled = passwordFormVisible && !device.passwordOnly && !isActivePairing, onBack = backToPhone)
+    // A saved account's sign-in again opens on its form; Back leaves it for
+    // the screen it came from (Change Account) rather than the code view.
+    BackHandler(
+        enabled = passwordFormVisible && !device.passwordOnly && !isActivePairing && prefillUsername.isNullOrBlank(),
+        onBack = backToPhone,
+    )
     BackHandler(enabled = isActivePairing, onBack = pairingReceiver::cancelActiveSession)
 
     // A server without device sign-in opens on the password form, so
@@ -322,7 +341,7 @@ fun TvLoginScreen(
         val notices: @Composable () -> Unit = {
             if (state.sessionExpired && displayName.isNotBlank()) {
                 TvMarqueeStatusChip(
-                    stringResource(R.string.tv_signin_session_expired, displayName),
+                    stringResource(CommonR.string.tvSignIn_sessionExpired, displayName),
                     icon = Icons.Outlined.ErrorOutline,
                     modifier = Modifier.padding(bottom = 15.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )
@@ -331,7 +350,7 @@ fun TvLoginScreen(
             // form, the only place its error shows: say it here instead.
             if (state.passwordTurnedOff) {
                 TvMarqueeStatusChip(
-                    stringResource(R.string.tv_signin_error_local_login_disabled),
+                    stringResource(CommonR.string.tvSignIn_error_localLoginDisabled),
                     icon = Icons.Outlined.ErrorOutline,
                     modifier = Modifier.padding(bottom = 15.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )
@@ -368,22 +387,23 @@ fun TvLoginScreen(
             networkOnly -> TvMarqueeScreen(
                 copy = {
                     notices()
-                    TvMarqueeHeadline(stringResource(R.string.tv_signin_title, displayName), Modifier.padding(top = 22.dp))
+                    TvMarqueeHeadline(stringResource(CommonR.string.tvSignIn_title, displayName), Modifier.padding(top = 22.dp))
                     network?.let { NetworkSignInButton(it, modifier = Modifier.padding(top = 20.dp)) }
                 },
                 card = {
                     TvMarqueeCard {
                         TvMarqueeCardSymbol(Icons.Outlined.Lan)
                         Text(
-                            "No code needed",
+                            stringResource(CommonR.string.tvSignIn_network_noCodeTitle),
                             color = MarqueeColors.Ink,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = 17.dp),
                         )
                         TvMarqueeBody(
-                            "This TV reached $displayName through ${network?.provider?.displayName ?: "its network"}, " +
-                                "which knows who it belongs to.",
+                            network?.provider?.displayName?.let { provider ->
+                                stringResourceWithNames(CommonR.string.tvSignIn_network_noCodeBody, displayName, provider)
+                            } ?: stringResourceWithNames(CommonR.string.tvSignIn_network_noCodeBodyGeneric, displayName),
                             size = 14.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(top = 7.dp),
@@ -395,7 +415,7 @@ fun TvLoginScreen(
             else -> TvMarqueeScreen(
                 copy = {
                     notices()
-                    TvMarqueeHeadline(stringResource(R.string.tv_signin_title, displayName), Modifier.padding(top = 22.dp))
+                    TvMarqueeHeadline(stringResource(CommonR.string.tvSignIn_title, displayName), Modifier.padding(top = 22.dp))
                     if (network != null) {
                         NetworkSignInButton(
                             action = network,
@@ -404,7 +424,7 @@ fun TvLoginScreen(
                             modifier = Modifier.padding(top = 16.dp),
                         )
                         Text(
-                            "Or sign in with your phone",
+                            stringResource(CommonR.string.tvSignIn_network_orPhone),
                             color = MarqueeColors.InkTertiary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
@@ -413,9 +433,16 @@ fun TvLoginScreen(
                     }
                     val activate = device.code?.activateText ?: state.serverActivateText.orEmpty()
                     TvMarqueeBody(
-                        "Scan the code with your phone's camera, or go to " +
-                            (activate.ifBlank { "your server's /activate page" }) +
-                            " and enter it. Approve on your phone and this TV signs in by itself.",
+                        // A decline withdraws the code, so there is nothing left to scan.
+                        if (device.status == TvSignInStatus.Denied) {
+                            stringResource(CommonR.string.tvSignIn_declinedLead)
+                        } else {
+                            if (activate.isBlank()) {
+                                stringResource(CommonR.string.tvSignIn_leadNoPage)
+                            } else {
+                                stringResourceWithNames(CommonR.string.tvSignIn_lead, activate)
+                            }
+                        },
                         modifier = Modifier.padding(top = if (network == null) 13.dp else 6.dp),
                     )
                     Row(
@@ -424,7 +451,7 @@ fun TvLoginScreen(
                         modifier = Modifier.padding(top = 12.dp),
                     ) {
                         Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, tint = MarqueeColors.InkTertiary, modifier = Modifier.size(13.dp))
-                        Text(stringResource(R.string.tv_signin_nearby_hint), color = MarqueeColors.InkTertiary, fontSize = 14.sp)
+                        Text(stringResource(CommonR.string.tvSignIn_nearbyHint), color = MarqueeColors.InkTertiary, fontSize = 14.sp)
                     }
                     CodeActions(
                         status = device.status,
@@ -465,10 +492,10 @@ private fun TvSignInStatus.action(): Int? = when (this) {
     TvSignInStatus.Failed,
     TvSignInStatus.Unreachable,
     TvSignInStatus.TooManyRequests,
-    -> R.string.tv_signin_action_try_again
+    -> CommonR.string.common_tryAgain
     TvSignInStatus.Denied,
     TvSignInStatus.Paused,
-    -> R.string.tv_signin_action_new_code
+    -> CommonR.string.tvSignIn_action_newCode
     else -> null
 }
 
@@ -501,6 +528,7 @@ private class NetworkSignInAction(
  * password" on one row, as on Apple TV. Controls stay enabled while work runs
  * so focus doesn't drop; the actions ignore repeats.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CodeActions(
     status: TvSignInStatus,
@@ -517,7 +545,14 @@ private fun CodeActions(
     val upTo = network?.focusRequester
     // An update requirement hides the password button: no password can help.
     val offersPassword = showPasswordAction && status != TvSignInStatus.UpdateRequired
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+    // Wrapped onto its own line, Change server leaves Up and Left to the
+    // rows above it: the overrides below are for a one-row layout.
+    var changeServerWrapped by remember { mutableStateOf(false) }
+    FlowRow(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
         status.action()?.let { label ->
             TvMarqueeButton(
                 text = stringResource(label),
@@ -531,7 +566,7 @@ private fun CodeActions(
         }
         if (offersPassword) {
             TvMarqueeButton(
-                text = stringResource(R.string.tv_signin_action_password),
+                text = stringResource(CommonR.string.tvSignIn_action_password),
                 onClick = onUsePassword,
                 kind = TvMarqueeButtonKind.Glass,
                 icon = Icons.Outlined.Key,
@@ -555,11 +590,11 @@ private fun NetworkSignInButton(action: NetworkSignInAction, below: FocusRequest
     val providerName = action.provider.displayName
     val owner = action.provider.networkIdentity?.label
     val title = when {
-        action.busy -> stringResource(R.string.tv_signin_form_submitting)
-        owner != null -> stringResource(R.string.tv_signin_network_continue_as, owner)
-        else -> stringResource(R.string.tv_signin_network_continue_with, providerName)
+        action.busy -> stringResource(CommonR.string.tvSignIn_form_submitting)
+        owner != null -> stringResource(CommonR.string.tvSignIn_network_continueAs, owner)
+        else -> stringResource(CommonR.string.tvSignIn_network_continueWith, providerName)
     }
-    val via = owner?.takeIf { !action.busy }?.let { stringResource(R.string.tv_signin_network_via, providerName) }
+    val via = owner?.takeIf { !action.busy }?.let { stringResource(CommonR.string.tvSignIn_network_via, providerName) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
         TvMarqueeButton(
             onClick = action.onClick,
@@ -616,7 +651,7 @@ private fun CodeCard(device: TvDeviceSignInUi, serverHost: String) {
                 QrCodePanel(
                     content = code.qrContent,
                     size = QrSize,
-                    description = stringResource(R.string.tv_signin_qr_description, qrHost, code.spokenCode),
+                    description = stringResource(CommonR.string.tvSignIn_qrDescription, qrHost, code.spokenCode),
                 )
             }
             TvMarqueeCodeTiles(code = code.userCode, modifier = Modifier.padding(top = 17.dp))
@@ -675,19 +710,19 @@ private fun TvSignInStatus.isProblem(): Boolean = when (this) {
 
 @Composable
 private fun TvDeviceSignInUi.statusText(serverHost: String): String = when (status) {
-    TvSignInStatus.GettingCode -> stringResource(R.string.tv_signin_status_getting_code)
-    TvSignInStatus.Waiting -> stringResource(R.string.tv_signin_status_waiting)
-    TvSignInStatus.Opened -> stringResource(R.string.tv_signin_status_opened)
-    TvSignInStatus.NewCode -> stringResource(R.string.tv_signin_status_new_code)
-    TvSignInStatus.Unreachable -> stringResource(R.string.tv_signin_status_unreachable, serverHost)
-    TvSignInStatus.TooManyRequests -> stringResource(R.string.tv_signin_status_too_many)
-    TvSignInStatus.SignedIn -> accountName?.let { stringResource(R.string.tv_signin_status_signed_in_as, it) }
-        ?: stringResource(R.string.tv_signin_status_signed_in)
-    TvSignInStatus.CouldntFinish -> stringResource(R.string.tv_signin_status_couldnt_finish)
-    TvSignInStatus.Denied -> stringResource(R.string.tv_signin_status_denied)
-    TvSignInStatus.Paused -> stringResource(R.string.tv_signin_status_paused)
-    TvSignInStatus.Failed -> stringResource(R.string.tv_signin_status_failed)
-    TvSignInStatus.UpdateRequired -> stringResource(R.string.tv_signin_status_update_required)
+    TvSignInStatus.GettingCode -> stringResource(CommonR.string.tvSignIn_status_gettingCode)
+    TvSignInStatus.Waiting -> stringResource(CommonR.string.tvSignIn_status_waiting)
+    TvSignInStatus.Opened -> stringResource(CommonR.string.tvSignIn_status_opened)
+    TvSignInStatus.NewCode -> stringResource(CommonR.string.tvSignIn_status_newCode)
+    TvSignInStatus.Unreachable -> stringResource(CommonR.string.tvSignIn_status_unreachable, serverHost)
+    TvSignInStatus.TooManyRequests -> stringResource(CommonR.string.tvSignIn_status_tooMany)
+    TvSignInStatus.SignedIn -> accountName?.let { stringResource(CommonR.string.tvSignIn_status_signedInAs, it) }
+        ?: stringResource(CommonR.string.tvSignIn_status_signedIn)
+    TvSignInStatus.CouldntFinish -> stringResource(CommonR.string.tvSignIn_status_couldntFinish)
+    TvSignInStatus.Denied -> stringResource(CommonR.string.tvSignIn_status_denied)
+    TvSignInStatus.Paused -> stringResource(CommonR.string.tvSignIn_status_paused)
+    TvSignInStatus.Failed -> stringResource(CommonR.string.tvSignIn_status_failed)
+    TvSignInStatus.UpdateRequired -> stringResource(CommonR.string.tvSignIn_status_updateRequired)
 }
 
 /**
@@ -699,33 +734,33 @@ private fun TvDeviceSignInUi.statusText(serverHost: String): String = when (stat
  */
 @Composable
 private fun TvLoginError.message(providerName: String?, externalName: String?): String {
-    val external = externalName ?: stringResource(R.string.tv_signin_provider_fallback)
+    val external = externalName ?: stringResource(CommonR.string.tvSignIn_providerFallback)
     return when (this) {
-        TvLoginError.UsernameRequired -> stringResource(R.string.tv_signin_error_username_required)
-        TvLoginError.PasswordRequired -> stringResource(R.string.tv_signin_error_password_required)
+        TvLoginError.UsernameRequired -> stringResource(CommonR.string.tvSignIn_error_usernameRequired)
+        TvLoginError.PasswordRequired -> stringResource(CommonR.string.tvSignIn_error_passwordRequired)
         TvLoginError.InvalidCredentials -> if (providerName != null) {
-            stringResource(R.string.tv_signin_error_invalid_credentials_provider, providerName)
+            stringResource(CommonR.string.tvSignIn_error_invalidCredentialsProvider, providerName)
         } else {
-            stringResource(R.string.tv_signin_error_invalid_credentials)
+            stringResource(CommonR.string.tvSignIn_error_invalidCredentials)
         }
-        TvLoginError.EmailInUse -> stringResource(R.string.tv_signin_error_email_in_use, external)
-        TvLoginError.IdentityLinkedElsewhere -> stringResource(R.string.tv_signin_error_identity_linked_elsewhere, external)
-        TvLoginError.RateLimited -> stringResource(R.string.tv_signin_error_rate_limited)
-        TvLoginError.AccountRequired -> stringResource(R.string.tv_signin_error_account_required)
-        TvLoginError.AccountDisabled -> stringResource(R.string.tv_signin_error_account_disabled)
-        TvLoginError.Network -> stringResource(R.string.tv_signin_error_network)
-        TvLoginError.LocalLoginDisabled -> stringResource(R.string.tv_signin_error_local_login_disabled)
-        TvLoginError.NotPermitted -> stringResource(R.string.tv_signin_error_not_permitted)
-        TvLoginError.PasswordExpired -> stringResource(R.string.tv_signin_error_password_expired)
-        TvLoginError.ProviderUnavailable -> stringResource(R.string.tv_signin_error_provider_unavailable)
-        TvLoginError.IdentityChanged -> stringResource(R.string.tv_signin_error_identity_changed)
-        TvLoginError.SaveFailed -> stringResource(R.string.tv_signin_error_save_failed)
-        TvLoginError.CleanupIncomplete -> stringResource(R.string.tv_signin_error_cleanup_incomplete)
-        TvLoginError.NetworkIdentityRequired -> stringResource(R.string.tv_signin_error_network_identity_required, external)
-        TvLoginError.NetworkNotPermitted -> stringResource(R.string.tv_signin_error_network_not_permitted, external)
-        TvLoginError.NetworkEmailInUse -> stringResource(R.string.tv_signin_error_network_email_in_use, external)
-        TvLoginError.NetworkProviderGone -> stringResource(R.string.tv_signin_error_network_provider_gone, external)
-        is TvLoginError.Server -> message ?: stringResource(R.string.tv_signin_error_login_failed)
+        TvLoginError.EmailInUse -> stringResource(CommonR.string.tvSignIn_error_emailInUse, external)
+        TvLoginError.IdentityLinkedElsewhere -> stringResource(CommonR.string.tvSignIn_error_identityLinkedElsewhere, external)
+        TvLoginError.RateLimited -> stringResource(CommonR.string.tvSignIn_error_rateLimited)
+        TvLoginError.AccountRequired -> stringResource(CommonR.string.tvSignIn_error_accountRequired)
+        TvLoginError.AccountDisabled -> stringResource(CommonR.string.tvSignIn_error_accountDisabled)
+        TvLoginError.Network -> stringResource(CommonR.string.tvSignIn_error_network)
+        TvLoginError.LocalLoginDisabled -> stringResource(CommonR.string.tvSignIn_error_localLoginDisabled)
+        TvLoginError.NotPermitted -> stringResource(CommonR.string.tvSignIn_error_notPermitted)
+        TvLoginError.PasswordExpired -> stringResource(CommonR.string.tvSignIn_error_passwordExpired)
+        TvLoginError.ProviderUnavailable -> stringResource(CommonR.string.tvSignIn_error_providerUnavailable)
+        TvLoginError.IdentityChanged -> stringResource(CommonR.string.tvSignIn_error_identityChanged)
+        TvLoginError.SaveFailed -> stringResource(CommonR.string.tvSignIn_error_saveFailed)
+        TvLoginError.CleanupIncomplete -> stringResource(CommonR.string.tvSignIn_error_cleanupIncomplete)
+        TvLoginError.NetworkIdentityRequired -> stringResource(CommonR.string.tvSignIn_error_networkIdentityRequired, external)
+        TvLoginError.NetworkNotPermitted -> stringResource(CommonR.string.tvSignIn_error_networkNotPermitted, external)
+        TvLoginError.NetworkEmailInUse -> stringResource(CommonR.string.tvSignIn_error_networkEmailInUse, external)
+        TvLoginError.NetworkProviderGone -> stringResource(CommonR.string.tvSignIn_error_networkProviderGone, external)
+        is TvLoginError.Server -> message?.text() ?: stringResource(CommonR.string.tvSignIn_error_loginFailed)
     }
 }
 
@@ -756,17 +791,22 @@ private fun PasswordScreen(
 ) {
     // Each rejected password shakes the fields and puts focus back on the
     // password: the fields were disabled while it was checked, so focus left.
+    // A missing username puts it on the username instead.
     var failures by remember { mutableIntStateOf(0) }
     var passwordFocused by remember { mutableStateOf(false) }
+    var usernameFocused by remember { mutableStateOf(false) }
     var passwordVisible by remember { mutableStateOf(false) }
     LaunchedEffect(state.error) {
-        if (state.error != null && state.password.isNotEmpty()) {
+        val usernameMissing = state.error == TvLoginError.UsernameRequired
+        // Both fields empty reports the missing username, so it moves focus
+        // even with no password typed.
+        if (state.error != null && (state.password.isNotEmpty() || usernameMissing)) {
             failures++
             requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },
-                requestFocus = passwordFocus::requestFocus,
-                isFocused = { passwordFocused },
+                requestFocus = { (if (usernameMissing) usernameFocus else passwordFocus).requestFocus() },
+                isFocused = { if (usernameMissing) usernameFocused else passwordFocused },
             )
         }
     }
@@ -775,12 +815,12 @@ private fun PasswordScreen(
         copy = {
             Column {
                 notices()
-                TvMarqueeHeadline("Sign in with\na password", Modifier.padding(top = 22.dp))
+                TvMarqueeHeadline(stringResource(CommonR.string.signIn_headline), Modifier.padding(top = 22.dp))
                 TvMarqueeBody(
                     if (passwordOnly && network == null) {
-                        stringResource(R.string.tv_signin_password_only)
+                        stringResource(CommonR.string.tvSignIn_passwordOnly)
                     } else {
-                        "Use your $serverName username and password."
+                        stringResourceWithNames(CommonR.string.signIn_body, serverName)
                     },
                     modifier = Modifier.padding(top = 11.dp),
                 )
@@ -812,9 +852,11 @@ private fun PasswordScreen(
                             value = state.username,
                             onValueChange = onUsernameChanged,
                             icon = Icons.Outlined.Person,
-                            placeholder = stringResource(R.string.tv_signin_form_username_placeholder),
+                            placeholder = stringResource(CommonR.string.tvSignIn_form_usernamePlaceholder),
+                            isError = state.error == TvLoginError.UsernameRequired,
                             enabled = !state.signingIn,
                             focusRequester = usernameFocus,
+                            onFocusChange = { usernameFocused = it },
                             modifier = Modifier
                                 .semantics { contentType = ContentType.Username }
                                 .then(usernameFocusTracking)
@@ -827,10 +869,10 @@ private fun PasswordScreen(
                                 value = state.password,
                                 onValueChange = onPasswordChanged,
                                 icon = Icons.Outlined.Lock,
-                                placeholder = stringResource(R.string.tv_signin_form_password_placeholder),
+                                placeholder = stringResource(CommonR.string.tvSignIn_form_passwordPlaceholder),
                                 isSecure = true,
                                 revealed = passwordVisible,
-                                isError = state.error != null,
+                                isError = state.error != null && state.error != TvLoginError.UsernameRequired,
                                 imeAction = ImeAction.Done,
                                 onImeAction = {
                                     if (canSubmitTvCredentialLogin(state.username, state.password, state.signingIn)) onLoginClick()
@@ -841,12 +883,15 @@ private fun PasswordScreen(
                                 modifier = Modifier.semantics { contentType = ContentType.Password },
                             )
                         }
+                        val toggleDescription = stringResource(
+                            if (passwordVisible) CommonR.string.tvSignIn_form_hidePassword else CommonR.string.tvSignIn_form_showPassword,
+                        )
                         TvMarqueeButton(
                             onClick = { passwordVisible = !passwordVisible },
                             kind = TvMarqueeButtonKind.Glass,
                             enabled = !state.signingIn,
                             modifier = Modifier.semantics {
-                                contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                contentDescription = toggleDescription
                             },
                         ) { ink ->
                             Icon(
@@ -872,7 +917,7 @@ private fun PasswordScreen(
                 // steps aside while that message shows.
                 state.providerName?.takeIf { state.error != TvLoginError.InvalidCredentials }?.let { provider ->
                     TvMarqueeBody(
-                        stringResource(R.string.tv_signin_form_provider_hint, provider),
+                        stringResource(CommonR.string.tvSignIn_form_providerHint, provider),
                         size = 14.sp,
                         color = MarqueeColors.InkTertiary,
                         modifier = Modifier.width(380.dp).padding(top = 8.dp),
@@ -885,7 +930,7 @@ private fun PasswordScreen(
                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
                     TvMarqueeButton(
-                        text = stringResource(if (state.isLoading) R.string.tv_signin_form_submitting else R.string.tv_signin_form_submit),
+                        text = stringResource(if (state.isLoading) CommonR.string.tvSignIn_form_submitting else CommonR.string.tvSignIn_form_submit),
                         onClick = onLoginClick,
                         isLoading = state.isLoading,
                         focusRequester = signInFocus,
@@ -894,7 +939,7 @@ private fun PasswordScreen(
                     )
                     if (signupEnabled) {
                         TvMarqueeButton(
-                            text = stringResource(R.string.tv_signin_form_create_account),
+                            text = stringResource(CommonR.string.tvSignIn_form_createAccount),
                             onClick = onCreateAccount,
                             kind = TvMarqueeButtonKind.Plain,
                             focusRequester = createAccountFocus,
@@ -904,7 +949,7 @@ private fun PasswordScreen(
                     if (!passwordOnly) {
                         // Back to the device code (a fresh one if the old one lapsed).
                         TvMarqueeButton(
-                            text = stringResource(R.string.tv_signin_form_use_phone),
+                            text = stringResource(CommonR.string.tvSignIn_form_usePhone),
                             onClick = onBackToPhone,
                             kind = TvMarqueeButtonKind.Plain,
                             focusRequester = backToPhoneFocus,
@@ -919,7 +964,7 @@ private fun PasswordScreen(
                 if (passwordOnly) {
                     "Signed in to weflix on your phone? Open it on the same Wi‑Fi and it can sign this TV in for you."
                 } else {
-                    "Choose \"Use your phone instead\" to scan a code and approve on your phone. Nothing to type with the remote."
+                    stringResource(CommonR.string.tvSignIn_form_phoneCard)
                 },
             )
         },

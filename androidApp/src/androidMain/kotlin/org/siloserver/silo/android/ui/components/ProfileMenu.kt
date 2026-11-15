@@ -9,16 +9,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.koin.compose.koinInject
+import org.siloserver.silo.android.ui.navigation.LocalAddProfile
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
+import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.common.ui.marquee.ServerBranding
 import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.model.server.ProfileMenuRow
+import org.siloserver.silo.model.server.profileMenuRow
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.network.TokenManager
 
 /**
  * The profile-avatar dropdown, in one place.
@@ -44,6 +52,13 @@ import org.siloserver.silo.network.ServerRegistry
  *
  * Sign out is gated by [SignOutConfirmDialog] — the same dialog the settings
  * Account card raises, so the confirmation does not depend on the route taken.
+ * It signs out of the active account only (multi-account spec §4.3). Switch
+ * profile opens the open account's picker.
+ *
+ * The profile row follows the open account ([profileMenuRow]): Switch profile
+ * while it has several profiles; Add profile while it has one and room for
+ * another, since there is nothing to switch to; no row while it has one and
+ * its limit is one.
  */
 @Composable
 fun ProfileMenu(
@@ -60,6 +75,21 @@ fun ProfileMenu(
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
     val serverRegistry: ServerRegistry = koinInject()
     val activeServer by serverRegistry.activeEntry.collectAsState()
+    val activeAccount by serverRegistry.activeAccount.collectAsState()
+    val accounts by serverRegistry.accounts.collectAsState()
+    val addProfile = LocalAddProfile.current
+    val tokenManager: TokenManager = koinInject()
+    // A remote-playback handoff session can neither switch nor add.
+    val isHandoffSession by produceState(false, expanded) {
+        value = expanded && tokenManager.hasTemporaryScope()
+    }
+    // From the account's cached list and limit, which the picker's loads and
+    // the launch and return refreshes keep current.
+    val profileRow = activeAccount.profileMenuRow(isHandoffSession)
+    // The username only tells accounts apart when the server has more than one (spec §4.3).
+    val username = activeAccount?.username?.takeIf { name ->
+        name.isNotBlank() && accounts.count { it.serverId == activeServer?.id } > 1
+    }
 
     // Whether anything sits above the account actions.
     //
@@ -80,7 +110,9 @@ fun ProfileMenu(
             SiloMenuHeader(
                 title = activeProfile.name,
                 detail = activeServer?.let { server ->
-                    listOf(server.displayName, ServerBranding.hostLabel(server.url)).distinct().joinToString(" · ")
+                    listOfNotNull(username, server.displayName, ServerBranding.hostLabel(server.url))
+                        .distinct()
+                        .joinToString(" · ")
                 },
                 leading = {
                     ProfileAvatar(avatar = activeProfile.avatarRef(), name = activeProfile.name, size = 40.dp)
@@ -109,7 +141,7 @@ fun ProfileMenu(
             )
         }
         SiloMenuItem(
-            label = "Settings",
+            label = stringResource(CommonR.string.menu_settings),
             icon = Icons.Rounded.Settings,
             showDivider = hasFeatureGroup,
             onClick = {
@@ -117,14 +149,26 @@ fun ProfileMenu(
                 onSettingsClick()
             },
         )
-        SiloMenuItem(
-            label = "Switch profile",
-            icon = Icons.Rounded.SwitchAccount,
-            onClick = {
-                onDismissRequest()
-                onSwitchProfileClick()
-            },
-        )
+        when (profileRow) {
+            ProfileMenuRow.SwitchProfile -> SiloMenuItem(
+                label = stringResource(CommonR.string.menu_profileMenu_switchProfile),
+                icon = Icons.Rounded.People,
+                onClick = {
+                    onDismissRequest()
+                    onSwitchProfileClick()
+                },
+            )
+            // Sentence case, as this menu's other rows; TV uses menu_addProfile.
+            ProfileMenuRow.AddProfile -> SiloMenuItem(
+                label = stringResource(CommonR.string.profiles_addProfile),
+                icon = Icons.Rounded.PersonAdd,
+                onClick = {
+                    onDismissRequest()
+                    addProfile()
+                },
+            )
+            ProfileMenuRow.None -> Unit
+        }
         SiloMenuItem(
             label = "Sign out",
             icon = Icons.AutoMirrored.Rounded.Logout,

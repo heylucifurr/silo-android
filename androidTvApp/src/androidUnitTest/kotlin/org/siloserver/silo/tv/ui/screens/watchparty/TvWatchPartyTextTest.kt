@@ -1,14 +1,21 @@
 package org.siloserver.silo.tv.ui.screens.watchparty
 
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import org.siloserver.silo.model.watchtogether.RoomMember
 import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [28])
 class TvWatchPartyTextTest {
     private val self = RoomMember(userId = "1", profileId = "a", displayName = "Me", isSelf = true, connected = true)
     private val ana = RoomMember(userId = "2", profileId = "b", displayName = "Ana", connected = true)

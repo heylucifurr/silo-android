@@ -794,7 +794,7 @@ private fun HeroPageDots(
                     .size(width = width, height = height)
                     .clip(CircleShape)
                     .background(if (active) Color.White else HERO_INACTIVE_DOT)
-                    .semantics { contentDescription = "Go to item ${index + 1} of $count" }
+                    .semantics { contentDescription = "Go to item ${index + 1} of $count" } // i18n-ignore
                     .clickable(role = Role.Button) { onSelectPage(index) },
             )
         }

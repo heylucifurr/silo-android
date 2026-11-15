@@ -1,17 +1,23 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.settings.overlayPendingChoice
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
+import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.dolbyVisionTransformClassification
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.android.BuildConfig
+import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.OfflineMediaResolver
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
@@ -32,6 +38,9 @@ import org.siloserver.silo.common.player.usesCellularQuality
 import org.siloserver.silo.common.player.PlaybackTeardownGate
 import org.siloserver.silo.common.player.VideoSessionStartV3
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
+import org.siloserver.silo.common.player.canSwitchSubtitleInPlace
+import org.siloserver.silo.common.player.withInPlaceAdoption
+import org.siloserver.silo.common.player.resolveMountedSubtitle
 import org.siloserver.silo.common.player.cast.CastMediaSpec
 import org.siloserver.silo.common.player.cast.CastPrepareRequest
 import org.siloserver.silo.common.player.PlayerNotice
@@ -60,6 +69,7 @@ import org.siloserver.silo.common.player.video.NextUpTransitionGate
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
 import org.siloserver.silo.common.player.video.VideoPlayerUiState
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
+import org.siloserver.silo.common.player.video.terminalUserMessageRes
 import org.siloserver.silo.common.settings.LetterboxExpansion
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
@@ -82,6 +92,9 @@ import org.siloserver.silo.domain.player.settlingFalseEdges
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.domain.player.MarkerKind
+import org.siloserver.silo.domain.player.MarkerTimeline
+import org.siloserver.silo.model.catalog.MarkerSegment
 import org.siloserver.silo.model.catalog.TimeRange
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.playback.isCommittedAt
@@ -131,7 +144,6 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.common.player.AutoPlayGuard
 import org.siloserver.silo.common.player.MountedSubtitleTrack
 import org.siloserver.silo.network.ServerRegistry
-import org.siloserver.silo.network.errorMessage
 import org.siloserver.silo.playback.audioTrackFingerprint
 import org.siloserver.silo.playback.encodeSubtitleIdentityPreference
 import org.siloserver.silo.playback.nextEpisodeAfter
@@ -189,6 +201,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.playback.orNullIfBlank
 import java.util.concurrent.atomic.AtomicBoolean
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.network.isTimeout
+import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.currentNumberLocale
 
 /**
  * ViewModel for the video player screen.
@@ -202,6 +219,72 @@ import java.util.concurrent.atomic.AtomicBoolean
  * timer, and which intros the viewer has already decided) is owned by
  * [IntroAutoSkipController].
  */
+/**
+ * Text the player screen shows from its state: a catalog message, resolved in
+ * composition so it follows the app language, or text that arrived already
+ * written (a server's or a library's message), shown as it is.
+ */
+sealed interface PlayerMessage {
+    data class Res(@StringRes val id: Int, val args: List<String> = emptyList()) : PlayerMessage
+    data class Raw(val text: String) : PlayerMessage
+    /** A catalog message after a technical code that is shown as written, such as "identity_changed: ". */
+    data class Coded(val code: String, val message: Res) : PlayerMessage
+    /** Text the shared module names (an app-built error's [ApiResult.Error.text]), with its [english] for logs. */
+    data class Shared(val text: UiText, val english: String) : PlayerMessage
+}
+
+@Composable
+fun PlayerMessage.text(): String = when (this) {
+    is PlayerMessage.Res -> stringResource(id, *args.toTypedArray())
+    is PlayerMessage.Raw -> text
+    is PlayerMessage.Coded -> code + message.text()
+    is PlayerMessage.Shared -> text.text()
+}
+
+/** [PlayerMessage.text] outside composition, for text built when an event happens. */
+fun PlayerMessage.text(context: android.content.Context): String = when (this) {
+    is PlayerMessage.Res -> context.getString(id, *args.toTypedArray())
+    is PlayerMessage.Raw -> text
+    is PlayerMessage.Coded -> code + message.text(context)
+    is PlayerMessage.Shared -> text.text(context)
+}
+
+/**
+ * A failed subtitle-tools request: the server's message as written, the
+ * shared network text for a request with no answer, else [fallback].
+ */
+private fun ApiResult<*>.subtitleToolsError(@StringRes fallback: Int): PlayerMessage = when (this) {
+    is ApiResult.Error -> text?.let { PlayerMessage.Shared(it, message) }
+        ?: message.takeIf { it.isNotBlank() }?.let(PlayerMessage::Raw) ?: PlayerMessage.Res(fallback)
+    is ApiResult.NetworkError -> PlayerMessage.Res(if (isTimeout) CommonR.string.catalog_error_timeout else CommonR.string.catalog_error_network)
+    is ApiResult.Success -> PlayerMessage.Res(fallback)
+}
+
+/**
+ * An episode's line in the media notification, "Series - S01E02", kept in
+ * parts so the season and episode tag is translated where it is shown.
+ */
+data class MobileEpisodeSubtitle(val seriesTitle: String, val season: Int, val episode: Int)
+
+/** [PlayerViewModel.PlayerUiState.subtitle] for display: the episode line in the app language, else as stored. */
+@Composable
+internal fun PlayerViewModel.PlayerUiState.displaySubtitle(): String = subtitleEpisode?.let {
+    it.seriesTitle + " - " + stringResource(
+        CommonR.string.catalog_episodeTag,
+        LocaleFormat.codeNumber(it.season, minDigits = 2),
+        LocaleFormat.codeNumber(it.episode, minDigits = 2),
+    )
+} ?: subtitleYear?.let { LocaleFormat.integer(it, currentNumberLocale()) } ?: subtitle
+
+/** For logs and the debug test hook: the message in English, as before the catalog (the resource id without one). */
+internal val PlayerMessage.debugText: String
+    get() = when (this) {
+        is PlayerMessage.Res -> EnglishText.string(id, *args.toTypedArray()) ?: "res:$id"
+        is PlayerMessage.Raw -> text
+        is PlayerMessage.Coded -> code + message.debugText
+        is PlayerMessage.Shared -> english
+    }
+
 /** A transient remote "display_message"; [id] makes repeats re-trigger the toast. */
 data class RemoteMessage(val id: Long, val text: String)
 
@@ -379,12 +462,12 @@ class PlayerViewModel(
 
     companion object {
         private const val TAG = "PlayerViewModel"
-        const val SERVER_UNREACHABLE_MESSAGE =
-            "Can't reach server — check your connection."
+        val SERVER_UNREACHABLE_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_serverUnreachable)
         // Error screens say what happened in plain words; the request URL and
         // the library's exception text go to the log only.
-        private const val PLAYBACK_FAILED_MESSAGE = "Playback failed. Please try again."
-        private const val SEEK_FAILED_MESSAGE = "Couldn't seek. Please try again."
+        private val PLAYBACK_FAILED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_playbackFailed)
+        private val SEEK_FAILED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_seekFailed)
+        private val SEEK_UNSUPPORTED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_seekUnsupported)
         private const val CONTROLS_AUTO_HIDE_MS = 3_000L
         // Record a durable position roughly every 10s of content time (matches the
         // server reporter cadence) to bound DB/outbox churn.
@@ -397,8 +480,8 @@ class PlayerViewModel(
         private const val BUFFERING_RESTORE_POLL_MS = 250L
         // Up-next auto-play countdown length (matches TV's NEXT_UP_COUNTDOWN_SECONDS).
         const val UP_NEXT_COUNTDOWN_SECONDS = 10
-        const val SHUFFLE_CONTINUE_FAILED = "Couldn't continue the shuffle."
-        const val SHUFFLE_PICK_FAILED = "Couldn't pick another."
+        val SHUFFLE_CONTINUE_FAILED = CommonR.string.upNext_shuffleContinueFailed
+        val SHUFFLE_PICK_FAILED = CommonR.string.upNext_pickAnotherFailed
         /** iOS resolveOnDeckItems: section pools feeding the On Deck carousel. */
         // Stored orientation-mode values — raw-value parity with iOS
         // `PlayerOrientationMode` so the device-scoped setting round-trips.
@@ -427,7 +510,17 @@ class PlayerViewModel(
         /** An episode the profile has not started (spoiler protection). */
         val isUnwatchedEpisode: Boolean = false,
         val imageIsEpisodeStill: Boolean? = null,
+        /**
+         * The parts of an episode's [subtitle] ("S2·E4 — Title"); the card
+         * builds the line from these in the app language. [subtitle] keeps
+         * the English form.
+         */
+        val episodeLine: OnDeckEpisodeLine? = null,
+        /** The release year of a title that isn't an episode; the card formats it when drawn (D77). */
+        val year: Int? = null,
     )
+
+    data class OnDeckEpisodeLine(val season: Int, val episode: Int, val title: String?)
 
     data class NextEpisodeInfo(
         val contentId: String,
@@ -462,12 +555,12 @@ class PlayerViewModel(
         val scopeLabel: String? = null,
         val pickingAnother: Boolean = false,
         /** A transient failure to continue or pick another. */
-        val message: String? = null,
+        @StringRes val message: Int? = null,
     )
 
     data class PlayerUiState(
         val isLoading: Boolean = true,
-        val error: String? = null,
+        val error: PlayerMessage? = null,
         /**
          * Distinct "Can't reach server" state (issue #33): when true, [error]
          * carries the reachability message and the error surface offers Retry
@@ -481,9 +574,13 @@ class PlayerViewModel(
          * version keeps playing underneath, so the viewer isn't dropped to a
          * black screen for a switch that simply couldn't be honored.
          */
-        val versionSwitchMessage: String? = null,
+        val versionSwitchMessage: PlayerMessage? = null,
         val title: String = "",
         val subtitle: String = "",
+        /** Set when [subtitle] is an episode line; [displaySubtitle] shows it translated. */
+        val subtitleEpisode: MobileEpisodeSubtitle? = null,
+        /** Set when [subtitle] is a title's year; [displaySubtitle] writes it in the app's digits (D77). */
+        val subtitleYear: Int? = null,
         val seriesTitle: String? = null,
         /** Catalog item type ("movie", "episode", …), for the controls' "MOVIE · 2026" line. */
         val contentType: String? = null,
@@ -541,6 +638,8 @@ class PlayerViewModel(
         val credits: TimeRange? = null,
         val recap: TimeRange? = null,
         val preview: TimeRange? = null,
+        /** Every marker occurrence; null from servers that send only the singular fields. */
+        val markerSegments: List<MarkerSegment>? = null,
         /**
          * Chapters from the selected FileVersion (server-extracted via FFprobe
          * at ingest). Empty list when the file has no embedded chapters. The
@@ -601,6 +700,11 @@ class PlayerViewModel(
         /** The current item has not shown its first frame yet; see [startedContentId]. */
         val awaitingFirstFrame: Boolean
             get() = startedContentId != contentId
+
+        /** The marker occurrences the skip controls and Up Next read. */
+        val markerTimeline: MarkerTimeline by lazy {
+            MarkerTimeline.resolve(markerSegments, intro = intro, credits = credits, recap = recap, preview = preview)
+        }
 
         /**
          * Media file id of the active version — the id the subtitle
@@ -681,6 +785,12 @@ class PlayerViewModel(
             )
         },
         onCommittedPlaybackFailure = ::recoverFromSubtitleAdoptionFailure,
+        hasMountableTracks = ::hasMountableTextTracks,
+        canSwitchInPlace = { committed, target ->
+            val state = _uiState.value
+            canSwitchSubtitleInPlace(state.playbackPlan, state.subtitleTracks, committed, target)
+        },
+        isLocallyMountable = ::isMountedTextTrack,
     )
 
     /**
@@ -845,7 +955,7 @@ class PlayerViewModel(
                 introAutoSkipController.state.map { it.isVisible },
                 _uiState.map { state ->
                     state.showUpNext ||
-                        (!state.isLoading && markerSkipTarget(state.position, state.recap, state.credits) != null)
+                        (!state.isLoading && markerSkipTarget(state.position, state.markerTimeline) != null)
                 },
             ) { introVisible, otherVisible -> introVisible || otherVisible }
                 .distinctUntilChanged()
@@ -1049,6 +1159,33 @@ class PlayerViewModel(
         _mountedSubtitleMount.value = mount
     }
 
+    /** The text tracks of the last Media3 snapshot for [mount]. */
+    private data class MountedTextTracks(
+        val mount: MobileSubtitleMount?,
+        val present: Boolean,
+        val renderable: List<MountedSubtitleTrack>,
+    )
+    private var mountedTextTracks: MountedTextTracks? = null
+
+    internal fun onMountedTextTracksChanged(
+        mount: MobileSubtitleMount?,
+        present: Boolean,
+        renderable: List<MountedSubtitleTrack> = emptyList(),
+    ) {
+        if (!isCurrentSubtitleMount(mount)) return
+        mountedTextTracks = MountedTextTracks(mount, present, renderable)
+    }
+
+    private fun currentMountedTextTracks(): MountedTextTracks? =
+        mountedTextTracks?.takeIf { isCurrentSubtitleMount(it.mount) }
+
+    /** What the subtitle mount deadline polls; a snapshot from an earlier mount does not count. */
+    private fun hasMountableTextTracks(): Boolean = currentMountedTextTracks()?.present == true
+
+    /** Whether the mounted media lists a track for [identity], so a local switch can show it. */
+    private fun isMountedTextTrack(identity: SubtitleIdentity): Boolean =
+        currentMountedTextTracks()?.renderable?.let { resolveMountedSubtitle(identity, it) != null } == true
+
     private var mediaMountSequence = 0L
     private var awaitingMediaMountGeneration: Long? = null
     private val subtitleRefreshGate = SubtitleRefreshGate()
@@ -1077,6 +1214,9 @@ class PlayerViewModel(
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: StateFlow<Boolean> = playerSettingsStore.subtitleTextOpacitySupportedFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    /** The AudioTrack's real output path, for the audio delay row's gating. */
+    val audioOutputPath: StateFlow<AudioOutputPath?> get() = playbackAnalytics.audioOutputPath
+
     /**
      * Per-device audio/subtitle delay in ms. Mirrors iOS phone's `audioSyncMs` /
      * `subtitleSyncMs` (`iosApp/Screens/Player/Sheets/PlayerSettingsSheet.swift:265-285`).
@@ -1109,7 +1249,7 @@ class PlayerViewModel(
         val searchAttempted: Boolean = false,
         val searchResults: List<SubtitleResult> = emptyList(),
         val searchWarnings: List<String> = emptyList(),
-        val searchError: String? = null,
+        val searchError: PlayerMessage? = null,
         /** "{provider}:{id}" of the result currently downloading; null otherwise. */
         val downloadingKey: String? = null,
         /** One-shot: a download finished and was auto-selected — sheet dismisses on this. */
@@ -1117,9 +1257,14 @@ class PlayerViewModel(
         /** Transcription quota; null = unlimited / not applicable / fetch failed (counter hidden). */
         val quota: SubtitleAiQuota? = null,
         val translateSubmitting: Boolean = false,
-        val translateError: String? = null,
+        val translateError: PlayerMessage? = null,
         /** In-flight AI job with live progress; null when idle. */
         val activeJob: SubtitleAiJob? = null,
+        /**
+         * Shown in place of [activeJob]'s empty progress message until the
+         * first progress update: the job runs without live delivery.
+         */
+        val activeJobNote: PlayerMessage? = null,
         /** One-shot: an AI job completed and its track was auto-selected — sheet dismisses on this. */
         val jobJustCompleted: Boolean = false,
     )
@@ -1347,7 +1492,7 @@ class PlayerViewModel(
             _uiState
                 .map { it.error }
                 .distinctUntilChanged()
-                .collect { org.siloserver.silo.common.player.debug.PlaybackDebugState.screenError = it }
+                .collect { org.siloserver.silo.common.player.debug.PlaybackDebugState.screenError = it?.debugText }
         }
         // Mirror the screen's position/duration too — the seek bar renders
         // from uiState, which can legitimately disagree with the raw player
@@ -1371,7 +1516,7 @@ class PlayerViewModel(
                     _uiState.update { current ->
                         if (current.error == null) {
                             current.copy(
-                                error = state.message,
+                                error = state.messageRes?.let { PlayerMessage.Res(it) } ?: PlayerMessage.Raw(state.message),
                                 showUpNext = false,
                                 isNextUpTransitioning = false,
                             )
@@ -1710,7 +1855,8 @@ class PlayerViewModel(
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,
-                                    error = playbackState.message,
+                                    error = playbackState.messageRes?.let { PlayerMessage.Res(it) }
+                                        ?: MobilePlayerStartErrors.message(playbackState.message),
                                     showUpNext = false,
                                     isNextUpTransitioning = false,
                                 )
@@ -2029,6 +2175,8 @@ class PlayerViewModel(
                 seriesTitle = watchDetail?.seriesTitle,
                 contentType = watchDetail?.type ?: playbackState.contentType,
                 subtitle = watchDetail?.let { detail -> buildSubtitle(detail) } ?: playbackState.subtitle.orEmpty(),
+                subtitleEpisode = watchDetail?.let(::episodeSubtitle),
+                subtitleYear = watchDetail?.let(::subtitleYear),
                 artworkUrl = playbackState.artworkUrl,
                 sessionId = playbackState.sessionId
                     ?.also { retainedOwnedSessionId = it },
@@ -2058,6 +2206,7 @@ class PlayerViewModel(
                 credits = playbackState.credits,
                 recap = playbackState.recap,
                 preview = playbackState.preview,
+                markerSegments = playbackState.markerSegments,
                 chapters = playbackState.chapters.ifEmpty { version?.chapters.orEmpty() },
                 versions = versions,
                 selectedVersionIndex = versionIndex,
@@ -2139,21 +2288,22 @@ class PlayerViewModel(
         // to Ask, so the controller only offers the pill and the screen sends
         // its Skip as a room seek (or hides it from members who cannot seek).
         val introMode = if (inRoom) flowOf(IntroSkipMode.ASK) else playerSettingsStore.introSkipModeFlow
+        // An episode may have several intros: the prompt follows the one that
+        // last started, so an `always` undo survives the seek past its end.
+        val introOccurrence = _uiState
+            .map { it.markerTimeline.occurrenceAt(MarkerKind.Intro, it.position) }
+            .distinctUntilChanged()
         introObserverJob?.cancel()
         introObserverJob = introAutoSkipController.observe(
             position = _uiState
                 .map { it.position }
                 .distinctUntilChanged(),
-            introRange = _uiState
-                .map { it.intro }
-                .distinctUntilChanged(),
+            introRange = introOccurrence,
             mode = introMode,
             introKey = _uiState
                 .map { state ->
-                    state.intro?.let { intro ->
-                        val fileId = state.versions.getOrNull(state.selectedVersionIndex)?.fileId
-                        "${state.sessionId}:${fileId}:${intro.start}:${intro.end}"
-                    }
+                    val fileId = state.versions.getOrNull(state.selectedVersionIndex)?.fileId
+                    "${state.sessionId}:${fileId}"
                 }
                 .distinctUntilChanged(),
             onSeek = { seekToSec -> onSeek(seekToSec) },
@@ -2287,8 +2437,9 @@ class PlayerViewModel(
         ) {
             return
         }
+        // The recovery request reports this to the server; it is never shown.
         val message = error.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
-            ?: PLAYBACK_FAILED_MESSAGE
+            ?: "Playback failed. Please try again."
         val pendingSeekTarget = activeSeekTargetSec
         if (pendingSeekTarget != null &&
             (serverSeekRecoveryInFlight ||
@@ -2597,7 +2748,7 @@ class PlayerViewModel(
             currentCoroutineContext().ensureActive()
             if (recoveryGeneration != playbackRecoveryGeneration) return@launch
             if (queuedRequest.isNonfatalFailure(result)) {
-                showVersionSwitchMessage("Subtitles couldn't load — playback continues.")
+                showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_subtitlesFailedContinuing))
                 _uiState.update { it.copy(isLoading = false, isBuffering = false) }
                 return@launch
             }
@@ -2617,7 +2768,7 @@ class PlayerViewModel(
                             nextUpTransitionGate.cancel()
                             _uiState.update {
                                 it.copy(
-                                    error = "The server offered a different version than the Weflix Party's.",
+                                    error = PlayerMessage.Raw("The server offered a different version than the Weflix Party's."),
                                     isLoading = false,
                                     isBuffering = false,
                                 )
@@ -2777,7 +2928,8 @@ class PlayerViewModel(
                     }
                     is VideoSessionStartV3.Terminal -> {
                         val failedSessionId = state.sessionId ?: return@launch
-                        val terminalMessage = serverTerminalUserMessage(decision.message)
+                        val terminalMessage = terminalUserMessageRes(decision)?.let { PlayerMessage.Res(it) }
+                            ?: PlayerMessage.Raw(serverTerminalUserMessage(decision.message))
                         val terminalStillCurrent = sessionLifecycle.stopTerminalSessionIfCurrent(
                             expectedSessionId = failedSessionId,
                             isCurrent = {
@@ -2812,7 +2964,7 @@ class PlayerViewModel(
                         nextUpTransitionGate.cancel()
                         _uiState.update {
                             it.copy(
-                                error = "This Silo server must be updated to support playback recovery.",
+                                error = PlayerMessage.Res(CommonR.string.player_error_recoveryUnsupported),
                                 isLoading = false,
                                 isBuffering = false,
                                 showUpNext = false,
@@ -2933,7 +3085,7 @@ class PlayerViewModel(
     ) {
         if (classification in PlaybackSessionManager.USER_INVALIDATION_CLASSIFICATIONS) {
             Log.w(TAG, "Invalidation replan failed ($classification): $detail")
-            if (!quiet) showVersionSwitchMessage("Couldn't apply the change — playback continues unchanged.")
+            if (!quiet) showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_changeFailed))
             _uiState.update { it.copy(isLoading = false, isBuffering = false) }
         } else {
             Log.w(TAG, "Recovery replan failed ($classification): $notice ($detail)")
@@ -3145,7 +3297,7 @@ class PlayerViewModel(
         // doesn't instantly trigger it). Without a credits marker, fall back to
         // crossing (duration - nextUpPromptSeconds); 0 = only at end (iOS parity).
         if (!seekWasActive) {
-            val creditsStart = _uiState.value.credits?.start
+            val creditsStart = _uiState.value.markerTimeline.upNextCreditsStart()
             if (creditsStart != null) {
                 if (previousPosition < creditsStart && positionSec >= creditsStart) onApproachingEnd()
             } else {
@@ -3587,7 +3739,7 @@ class PlayerViewModel(
                 } else {
                     null
                 }
-                var failureMessage: String? = null
+                var failureMessage: PlayerMessage? = null
 
                 if (request.mode == ServerSeekRecoveryMode.REANCHOR) {
                     val result = playbackSessionManager.reanchorActiveVideoSession(
@@ -3616,11 +3768,11 @@ class PlayerViewModel(
                                 )
                             }
                             VideoSessionStartV3.ServerUpgradeRequired -> {
-                                failureMessage = "This Silo server does not support reliable seeking."
+                                failureMessage = SEEK_UNSUPPORTED_MESSAGE
                             }
                         }
                         is ApiResult.Error -> if (result.error == "seek_reanchor_not_supported") {
-                            failureMessage = "This Silo server does not support reliable seeking."
+                            failureMessage = SEEK_UNSUPPORTED_MESSAGE
                         } else {
                             pinnedRequest = PinnedSeekRecoveryRequest(
                                 classification = "seek_reanchor_failed",
@@ -3700,14 +3852,14 @@ class PlayerViewModel(
                         VideoSessionStartV3.ServerUpgradeRequired -> publishSeekFailure(
                             request,
                             recoveryGeneration,
-                            "This Silo server does not support reliable seeking.",
+                            SEEK_UNSUPPORTED_MESSAGE,
                         )
                     }
                     is ApiResult.Error -> publishSeekFailure(
                         request,
                         recoveryGeneration,
                         if (fallbackResult.error == "seek_reanchor_not_supported") {
-                            "This Silo server does not support reliable seeking."
+                            SEEK_UNSUPPORTED_MESSAGE
                         } else {
                             SEEK_FAILED_MESSAGE.also { Log.w(TAG, "Seek recovery failed: ${fallbackResult.message}") }
                         },
@@ -3745,7 +3897,7 @@ class PlayerViewModel(
     private fun publishSeekFailure(
         request: ServerSeekRecoveryRequest,
         recoveryGeneration: Long,
-        message: String,
+        message: PlayerMessage,
     ) {
         if (!isCurrentServerSeek(request, recoveryGeneration)) return
         if (request.mode == ServerSeekRecoveryMode.REANCHOR &&
@@ -3765,7 +3917,7 @@ class PlayerViewModel(
             seekRecoveryRollbackInvalidated = false
             positionReportsBlockedForPendingLoad = false
             awaitingMediaMountGeneration = null
-            Log.w(TAG, "seek_recovery action=rollback message=$message")
+            Log.w(TAG, "seek_recovery action=rollback message=${message.debugText}")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
                 it.copy(
@@ -3801,7 +3953,7 @@ class PlayerViewModel(
             publishSeekFailure(
                 request,
                 recoveryGeneration,
-                "Seek recovery tried to change the selected media version.",
+                PlayerMessage.Res(CommonR.string.player_error_seekChangedVersion),
             )
             return
         }
@@ -4617,7 +4769,7 @@ class PlayerViewModel(
                 current.contentId != state.contentId || current.mediaFileId != fileId) return@launch
             val version = detail.versions.firstOrNull { it.fileId == fileId } ?: return@launch
             applyUpdatedMarkers(version.intro, version.credits,
-                version.recap, version.preview)
+                version.recap, version.preview, version.markerSegments)
         }
     }
 
@@ -4627,14 +4779,14 @@ class PlayerViewModel(
      */
     fun applyMarkersUpdate(update: PlaybackMarkersUpdate) {
         if (update.fileId != null && update.fileId != _uiState.value.mediaFileId) return
-        applyUpdatedMarkers(update.intro, update.credits, update.recap, update.preview)
+        applyUpdatedMarkers(update.intro, update.credits, update.recap, update.preview, update.markerSegments)
     }
 
     /** A replan that lands on another file takes that file's markers, then reads them again. */
     private fun adoptFileMarkersAfterReplan(previousFileId: Int?, version: FileVersion?) {
         val state = _uiState.value
         if (state.mediaFileId == previousFileId) return
-        applyUpdatedMarkers(version?.intro, version?.credits, version?.recap, version?.preview)
+        applyUpdatedMarkers(version?.intro, version?.credits, version?.recap, version?.preview, version?.markerSegments)
         state.sessionId?.let(::reconcileMarkers)
     }
 
@@ -4645,9 +4797,17 @@ class PlayerViewModel(
      * immediately. Passing `null` clears a marker the server says no longer
      * applies.
      */
-    private fun applyUpdatedMarkers(intro: TimeRange?, credits: TimeRange?, recap: TimeRange?, preview: TimeRange?) {
+    private fun applyUpdatedMarkers(
+        intro: TimeRange?,
+        credits: TimeRange?,
+        recap: TimeRange?,
+        preview: TimeRange?,
+        markerSegments: List<MarkerSegment>?,
+    ) {
         markerReconciliationFence.invalidate()
-        _uiState.update { it.copy(intro = intro, credits = credits, recap = recap, preview = preview) }
+        _uiState.update {
+            it.copy(intro = intro, credits = credits, recap = recap, preview = preview, markerSegments = markerSegments)
+        }
     }
 
     private fun mobileSubtitleContext(state: PlayerUiState): MobileSubtitlePlaybackContext =
@@ -4703,11 +4863,13 @@ class PlayerViewModel(
         )
         snapshot.failureMessage?.let {
             showVersionSwitchMessage(
-                if (snapshot.qualityChangeFailed) {
-                    "Couldn't change quality. Try again."
-                } else {
-                    "Couldn't apply subtitles — playback continues unchanged."
-                },
+                PlayerMessage.Res(
+                    if (snapshot.qualityChangeFailed) {
+                        CommonR.string.player_notice_qualityChangeFailed
+                    } else {
+                        CommonR.string.player_notice_subtitlesApplyFailed
+                    },
+                ),
             )
         }
         noteQualityCommitted(snapshot.transition.committed.qualityPreference)
@@ -4797,8 +4959,44 @@ class PlayerViewModel(
             return MobileSubtitleAdoptionResult.Superseded
         }
 
-        val mountGeneration = expectNextMediaMount()
         val pendingIdentity = adoption.pendingIdentity()
+        val mountedPlan = before.playbackPlan
+        val adoptedPlan = ready.session.playbackPlan
+        if (ready.inPlace &&
+            effectiveFileId == predecessorFileId &&
+            playback.sessionId == before.sessionId &&
+            mountedPlan != null &&
+            adoptedPlan != null
+        ) {
+            // The server kept the transport and changed only a subtitle the
+            // mounted media already carries, which the adapter has selected
+            // (or turned off) on the player. Remounting would rebuffer the
+            // same stream for nothing, so the mount generation, position and
+            // MediaItem stay; the adapter confirms the selection against the
+            // current mount.
+            _uiState.update { current ->
+                current.copy(
+                    error = null,
+                    playbackPlan = (current.playbackPlan ?: mountedPlan).withInPlaceAdoption(adoptedPlan),
+                    delivery = ready.plan.delivery,
+                    versions = effectiveVersions,
+                    selectedVersionIndex = effectiveVersionIndex,
+                    subtitleTracks = effectiveSubtitles,
+                    selectedSubtitleIndex = resolveMobileSubtitleOrdinal(
+                        committed.identity,
+                        effectiveSubtitles,
+                    ) ?: current.selectedSubtitleIndex,
+                    committedSubtitleIdentity = committed.identity,
+                    pendingSubtitleIdentity = pendingIdentity,
+                    localSubtitleMountIdentity = null,
+                    subtitleApplying = pendingIdentity != null,
+                )
+            }
+            Log.i(TAG, "subtitle_replan_in_place plan_id=${ready.plan.planId}")
+            return MobileSubtitleAdoptionResult.Adopted
+        }
+
+        val mountGeneration = expectNextMediaMount()
         _uiState.update { current ->
             current.copy(
                 error = null,
@@ -4859,7 +5057,7 @@ class PlayerViewModel(
 
     private suspend fun recoverFromSubtitleAdoptionFailure(detail: String) {
         val state = _uiState.value
-        showVersionSwitchMessage("Couldn't finish the subtitle change — restarting playback.")
+        showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_subtitleChangeRestarting))
         // The restart ends this plan now, as any same-title restart does: the
         // undo pill goes before the session stops, so a Restore can't replan
         // the plan the stop is ending and lose its clear.
@@ -5485,7 +5683,7 @@ class PlayerViewModel(
                 // No capability probe exists: "no providers configured" arrives
                 // as a plain server error — surface its text verbatim.
                 is ApiResult.Error, is ApiResult.NetworkError -> _subtitleTools.update {
-                    it.copy(searchLoading = false, searchError = r.errorMessage("Subtitle search failed"))
+                    it.copy(searchLoading = false, searchError = r.subtitleToolsError(CommonR.string.player_subtitleTools_searchFailed))
                 }
             }
         }
@@ -5523,7 +5721,7 @@ class PlayerViewModel(
                     _subtitleTools.update { it.copy(downloadingKey = null, downloadCompleted = true) }
                 }
                 is ApiResult.Error, is ApiResult.NetworkError -> _subtitleTools.update {
-                    it.copy(downloadingKey = null, searchError = r.errorMessage("Subtitle download failed"))
+                    it.copy(downloadingKey = null, searchError = r.subtitleToolsError(CommonR.string.player_subtitleTools_downloadFailed))
                 }
             }
         }
@@ -5692,9 +5890,9 @@ class PlayerViewModel(
 
     /**
      * Start an AI job and poll it to a terminal state. Android passes the
-     * current playhead as start_position and does NOT pass session_id — we
-     * poll for completion instead of streaming live cues
-     * (SubtitleTranslateRequest doc).
+     * current playhead as start_position and the playback session as
+     * session_id, so the server can run it as a foreground job; we still poll
+     * for completion instead of showing live cues (SubtitleTranslateRequest doc).
      */
     private var aiPlaybackGeneration = 0L
     private var aiCreationInFlight = false
@@ -5710,7 +5908,7 @@ class PlayerViewModel(
         aiJobHandle?.cancel()
         aiJobHandle = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             val owner = subtitlesRepository.captureJobAuthority() ?: run {
-                _subtitleTools.update { it.copy(translateSubmitting = false, translateError = "Sign in before starting subtitle processing.") }
+                _subtitleTools.update { it.copy(translateSubmitting = false, translateError = PlayerMessage.Res(CommonR.string.player_subtitleTools_signInRequired)) }
                 return@launch
             }
             fun samePlayback() = generation == aiPlaybackGeneration && _uiState.value.mediaFileId == mediaFileId && _uiState.value.sessionId == state.sessionId
@@ -5727,33 +5925,35 @@ class PlayerViewModel(
                     sourceLanguage = sourceLanguage.ifBlank { null },
                     targetLanguage = targetLanguage.ifBlank { null },
                     startPosition = state.position,
+                    sessionId = state.sessionId,
                 ),
                 owner,
             )
             if (!ownsRequest()) return@launch
             when (result) {
                 is ApiResult.Success -> {
-                    val job = result.data.job.let { job ->
-                        if (!result.data.liveDeliveryAttached && job.progressMessage.isBlank()) job.copy(progressMessage = "Processing in background") else job
-                    }
+                    val job = result.data.job
+                    val note = PlayerMessage.Res(CommonR.string.player_subtitleTools_processingInBackground)
+                        .takeIf { !result.data.liveDeliveryAttached && job.progressMessage.isBlank() }
                     aiCancelOwner = job.id to owner
-                    _subtitleTools.update { it.copy(translateSubmitting = false, activeJob = job) }
+                    _subtitleTools.update { it.copy(translateSubmitting = false, activeJob = job, activeJobNote = note) }
                     val outcome = subtitlesRepository.pollJob(job.id, expectedScope = owner) { update ->
-                        if (samePlayback()) _subtitleTools.update { it.copy(activeJob = update) }
+                        if (samePlayback()) _subtitleTools.update { it.copy(activeJob = update, activeJobNote = null) }
                     }
                     if (!ownsRequest()) return@launch
                     when (outcome) {
                         is SubtitlesRepository.SubtitleJobOutcome.Completed -> {
                             doRefreshSubtitles(autoSelectSubtitleId = outcome.resultSubtitleId)
-                            if (ownsRequest()) _subtitleTools.update { it.copy(activeJob = null, jobJustCompleted = true) }
+                            if (ownsRequest()) _subtitleTools.update { it.copy(activeJob = null, activeJobNote = null, jobJustCompleted = true) }
                         }
                         is SubtitlesRepository.SubtitleJobOutcome.Failed -> {
-                            val message = outcome.message ?: "Job failed"
-                            _subtitleTools.update { it.copy(activeJob = null, translateError = message) }
+                            val message = outcome.message?.let(PlayerMessage::Raw)
+                                ?: PlayerMessage.Res(CommonR.string.player_subtitleTools_jobFailed)
+                            _subtitleTools.update { it.copy(activeJob = null, activeJobNote = null, translateError = message) }
                             _aiJobFailure.value = AiJobFailure(++aiJobFailureCounter, message)
                         }
                         SubtitlesRepository.SubtitleJobOutcome.Cancelled -> _subtitleTools.update {
-                            it.copy(activeJob = null)
+                            it.copy(activeJob = null, activeJobNote = null)
                         }
                     }
                 }
@@ -5762,11 +5962,11 @@ class PlayerViewModel(
                     // so the banner and disabled button match the error shown.
                     if (result.code == 429) refreshAiQuota()
                     _subtitleTools.update {
-                        it.copy(translateSubmitting = false, translateError = result.errorMessage("Failed to start AI job"))
+                        it.copy(translateSubmitting = false, translateError = result.subtitleToolsError(CommonR.string.player_subtitleTools_startFailed))
                     }
                 }
                 is ApiResult.NetworkError -> _subtitleTools.update {
-                    it.copy(translateSubmitting = false, translateError = result.errorMessage("Failed to start AI job"))
+                    it.copy(translateSubmitting = false, translateError = result.subtitleToolsError(CommonR.string.player_subtitleTools_startFailed))
                 }
             }
         }.also { job -> job.invokeOnCompletion { aiCreationInFlight = false } }
@@ -6331,7 +6531,7 @@ class PlayerViewModel(
         _uiState.update { it.copy(shuffle = null, nextEpisode = null, upNextCountdownSeconds = null) }
     }
 
-    private fun showShuffleMessage(message: String) {
+    private fun showShuffleMessage(@StringRes message: Int) {
         shuffleMessageJob?.cancel()
         _uiState.update { it.copy(shuffle = it.shuffle?.copy(message = message)) }
         shuffleMessageJob = viewModelScope.launch {
@@ -6522,7 +6722,7 @@ class PlayerViewModel(
                 it.copy(
                     isLoading = false,
                     versionSwitchMessage = null,
-                    error = "Failed to switch version: $rawReason",
+                    error = PlayerMessage.Res(CommonR.string.player_error_versionSwitchFailed, listOf(rawReason)),
                 )
             }
             return
@@ -6544,7 +6744,7 @@ class PlayerViewModel(
      * timer so a stale coroutine can never dismiss the current message early;
      * once armed the timer clears the message unconditionally.
      */
-    private fun showVersionSwitchMessage(message: String) {
+    private fun showVersionSwitchMessage(message: PlayerMessage) {
         versionSwitchMessageJob?.cancel()
         _uiState.update { it.copy(versionSwitchMessage = message) }
         versionSwitchMessageJob = viewModelScope.launch {
@@ -6553,13 +6753,13 @@ class PlayerViewModel(
         }
     }
 
-    private fun humanizeVersionSwitchFailure(raw: String): String = when {
+    private fun humanizeVersionSwitchFailure(raw: String): PlayerMessage = when {
         raw.contains("No lower resolution version", ignoreCase = true) ->
-            "That quality isn't available for this title."
+            PlayerMessage.Res(CommonR.string.player_notice_qualityUnavailable)
         raw.contains("transcod", ignoreCase = true) ->
-            "Couldn't switch quality — transcoding unavailable."
-        raw.isBlank() -> "Couldn't switch quality."
-        else -> "Couldn't switch quality: $raw"
+            PlayerMessage.Res(CommonR.string.player_notice_qualityNoTranscoding)
+        raw.isBlank() -> PlayerMessage.Res(CommonR.string.player_notice_qualitySwitchFailed)
+        else -> PlayerMessage.Res(CommonR.string.player_notice_qualitySwitchFailedReason, listOf(raw))
     }
 
     /** Dismisses the transient version-switch message. */
@@ -6670,6 +6870,18 @@ class PlayerViewModel(
         }
     }
 
+    /** The year [buildSubtitle] shows when the title isn't an episode. */
+    private fun subtitleYear(watchDetail: org.siloserver.silo.model.catalog.WatchDetail): Int? =
+        watchDetail.year.takeIf { episodeSubtitle(watchDetail) == null }
+
+    private fun episodeSubtitle(watchDetail: org.siloserver.silo.model.catalog.WatchDetail): MobileEpisodeSubtitle? {
+        val series = watchDetail.seriesTitle ?: return null
+        val season = watchDetail.seasonNumber ?: return null
+        val episode = watchDetail.episodeNumber ?: return null
+        return MobileEpisodeSubtitle(series, season, episode)
+    }
+
+    /** English, for state and logs; [displaySubtitle] shows the episode line translated. */
     private fun buildSubtitle(watchDetail: org.siloserver.silo.model.catalog.WatchDetail): String {
         return if (watchDetail.seriesTitle != null && watchDetail.seasonNumber != null && watchDetail.episodeNumber != null) {
             val seasonEp = "S${watchDetail.seasonNumber.toString().padStart(2, '0')}E${watchDetail.episodeNumber.toString().padStart(2, '0')}"
@@ -6717,17 +6929,24 @@ class PlayerViewModel(
     ): Boolean {
         val watchOwner = catalogRepository.captureWatchAuthority()
         if (!ownsLoad(loadOwner)) return false
+        // Server and account read together, before the profile read and the
+        // lookup suspend; a switch meanwhile drops the result.
+        val lookupServerId = serverRegistry.activeServerId.value
+        val lookupAccountId = serverRegistry.activeAccountId.value
         val media = withContext(Dispatchers.IO) {
             val (serverId, profileId) = resolveDownloadScope()
             offlineMediaResolver.findLocalMedia(
                 serverId = serverId,
+                accountId = lookupAccountId.orEmpty(),
                 profileId = profileId,
                 contentId = contentId,
                 requestedFileId = preferredFileId,
             )
         }
         if (!ownsLoad(loadOwner)) return false
+        if (serverRegistry.activeServerId.value != lookupServerId || serverRegistry.activeAccountId.value != lookupAccountId) return false
         media ?: return false
+        if ((profileRepository.getActiveProfileId() ?: DownloadEnqueuer.DEFAULT_PROFILE_ID) != media.profileId) return false
         val localTrackChoiceOwner = watchOwner?.takeIf { it.serverId == media.serverId && it.profileId == media.profileId }
         val sidecar = media.sidecar
         val fileId = media.fileId
@@ -6803,6 +7022,9 @@ class PlayerViewModel(
                 error = null,
                 title = title,
                 subtitle = subtitle,
+                subtitleEpisode = watchDetail?.let(::episodeSubtitle),
+                // A movie's stored download subtitle is its year as digits.
+                subtitleYear = if (watchDetail != null) subtitleYear(watchDetail) else sidecar.year?.takeIf { subtitle == it.toString() },
                 contentType = watchDetail?.type,
                 artworkUrl = artworkUrl,
                 // Playback fields — file:// is read directly by Media3, no
@@ -6847,6 +7069,7 @@ class PlayerViewModel(
                 credits = localVersion?.credits,
                 recap = localVersion?.recap,
                 preview = localVersion?.preview,
+                markerSegments = localVersion?.markerSegments,
                 chapters = versions[selectedIndex].chapters.orEmpty().ifEmpty { sidecar.chapters.orEmpty() },
                 seriesId = watchDetail?.seriesId,
                 seasonNumber = watchDetail?.seasonNumber,
@@ -7105,4 +7328,4 @@ internal fun keepsPickedQuality(
 }
 
 /** A failed AI subtitle job's reason; [id] keeps repeated identical reasons distinct. */
-data class AiJobFailure(val id: Long, val message: String)
+data class AiJobFailure(val id: Long, val message: PlayerMessage)

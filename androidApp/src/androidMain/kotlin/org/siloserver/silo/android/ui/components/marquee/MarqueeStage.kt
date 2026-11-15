@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.components.marquee
 
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.brand.APP_BRAND_NAME
+import androidx.compose.ui.res.stringResource
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -152,7 +155,7 @@ private val StageBottomPadding = 20.dp
 fun MarqueeWordmark(width: Dp = 92.dp) {
     Image(
         painter = painterResource(R.drawable.silo_wordmark),
-        contentDescription = "weflix",
+        contentDescription = APP_BRAND_NAME,
         contentScale = ContentScale.Fit,
         modifier = Modifier.width(width),
     )

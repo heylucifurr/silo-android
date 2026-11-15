@@ -6,12 +6,20 @@ import org.siloserver.silo.model.watchtogether.RoomPlaybackState
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
 import org.siloserver.silo.repository.WatchPartyEndReason
 
-/** Plain-language reason this device's Watch Party ended. */
+/** Plain-language reason this device's Weflix Party ended. */
 internal fun tvWatchPartyEndedMessage(reason: String): String = when (reason) {
     WatchPartyEndReason.Replaced -> "This profile joined the Weflix Party on another device."
     WatchPartyEndReason.ConnectionLost -> "Lost connection to the party."
     else -> "The Weflix Party has ended."
 }
+
+/*
+ * The English name, name list and notes below serve the player's overlays
+ * (`player/TvWatchPartyPlayerOverlays.kt`, another area) and their tests.
+ * Screens here use the catalog's `watchPartyDisplayName` and
+ * `watchPartyNameList` (`org.siloserver.silo.common.watchparty`) and the
+ * `watchParty.leave.hostNote` message; drop these once the player moves too.
+ */
 
 /** A member's name for display; the server may omit it. */
 internal fun tvWatchPartyMemberName(member: RoomMember): String =

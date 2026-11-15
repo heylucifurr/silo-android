@@ -2,6 +2,8 @@
 
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.model.playback.withPendingSeriesSubtitleChoice
 import org.siloserver.silo.model.playback.withPendingSeriesAudioChoice
 import org.siloserver.silo.model.playback.matchesSignature
@@ -27,6 +29,7 @@ import org.siloserver.silo.model.catalog.withTranslatedDescription
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.catalog.withLastPlayedFile
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.Season
@@ -77,11 +80,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.common.R as CommonR
 
 data class TvItemDetailUiState(
     val isLoading: Boolean = true,
     val detail: ItemDetail? = null,
-    val error: String? = null,
+    val error: UiText? = null,
     // User state toggles.
     val isFavorite: Boolean = false,
     val inWatchlist: Boolean = false,
@@ -125,6 +130,10 @@ data class TvItemDetailUiState(
     // browse query until the server exposes an item-specific related endpoint.
     val moreLikeThis: List<SectionItem> = emptyList(),
     val moreLikeThisLoading: Boolean = false,
+    /** The box set this movie belongs to, for the box set row after the extras; null for none. */
+    val boxSet: org.siloserver.silo.model.catalog.CatalogBoxSet? = null,
+    /** [boxSet]'s movies in release order, as row cards. */
+    val boxSetItems: List<SectionItem> = emptyList(),
     // --- Next-up episode (series / season detail only) ---
     // The episode the hero Play button targets: an in-progress episode if one
     // exists, else the first unwatched, else the first. Mirrors silo-apple's
@@ -149,6 +158,12 @@ data class TvItemDetailUiState(
     /** As [audioPickedThisSession], for the series/season next-up selector. */
     val nextUpAudioPickedThisSession: Boolean = false,
     val selectedNextUpSubtitleIndex: Int? = null,
+    /**
+     * The edition the viewer picked (a `PlaybackEdition.id`) for whichever
+     * item the selectors show: this item, or the series' next-up episode.
+     * Null opens on the last-played edition.
+     */
+    val selectedEditionId: String? = null,
     val preferredQuality: String = "auto",
     val preferredAudioLanguage: String? = null,
     val audioSelectionCapabilities: ClientCodecCapabilities? = null,
@@ -334,13 +349,9 @@ internal data class TvTrackSelectionPersistence(
 internal fun resolveTvTrackSelectionVersion(
     detail: ItemDetail,
     selectedFileId: Int?,
+    selectedEditionId: String?,
     preferredQuality: String?,
-): FileVersion? = selectTvDetailDisplayVersion(
-    versions = detail.versions,
-    selectedFileId = selectedFileId,
-    lastFileId = detail.userData?.lastFileId,
-    preferredQuality = preferredQuality,
-)
+): FileVersion? = selectTvDetailDisplayVersion(detail, selectedFileId, selectedEditionId, preferredQuality)
 
 internal fun buildTrackSelectionPersistence(
     targetContentId: String,
@@ -431,6 +442,9 @@ internal fun shouldApplyNextUpTrackRestore(
  * burst.
  */
 internal const val EPISODE_FAVORITE_PROBE_CONCURRENCY = 6
+
+/** How long a return from the player waits for its stop before reading the server. */
+private const val PLAYBACK_SETTLE_WAIT_MS = 3_000L
 
 /**
  * Whether a revalidation pass answered everything it was asked to.
@@ -543,11 +557,15 @@ class TvItemDetailViewModel(
     private val capabilityDetector: PlaybackCapabilityDetector? = null,
     /** Remembers a manual subtitle choice for the whole series on the server. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    /** Waits for the closed player's stop, which sends its final progress, to finish. */
+    private val awaitPlaybackSettled: suspend () -> Unit = {},
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
 
     private var similarGeneration = 0L
+    private var boxSetGeneration = 0L
+    private var boxSetJob: Job? = null
 
     /**
      * The series page draws episode stills narrower than a season's or an
@@ -596,6 +614,7 @@ class TvItemDetailViewModel(
             repository = metadataAiRepository,
             delayMs = { kotlinx.coroutines.delay(it) },
         )
+    val translatingSeasonContentId: StateFlow<String?> = episodeTranslation.translatingContentId
 
 
     /**
@@ -646,10 +665,42 @@ class TvItemDetailViewModel(
     private fun observePreferredQuality() {
         viewModelScope.launch {
             playerSettingsStore.preferredQualityFlow.collect { quality ->
+                val before = _uiState.value
                 _uiState.update {
                     it.copy(preferredQuality = quality.trim().ifBlank { "auto" })
                 }
+                restartTrackPicksIfShownFileChanged(before, _uiState.value)
             }
+        }
+    }
+
+    /**
+     * Track picks belong to a file. When a new quality preference makes Auto
+     * show another file, start that file's tracks over from what was saved for
+     * it, for this item and for the series' next-up episode.
+     */
+    private fun restartTrackPicksIfShownFileChanged(before: TvItemDetailUiState, after: TvItemDetailUiState) {
+        fun shown(state: TvItemDetailUiState, detail: ItemDetail?, fileId: Int?) =
+            detail?.let { resolveTvTrackSelectionVersion(it, fileId, state.selectedEditionId, state.preferredQuality)?.fileId }
+        if (shown(before, before.detail, before.selectedFileId) != shown(after, after.detail, after.selectedFileId)) {
+            _uiState.update {
+                it.copy(selectedAudioIndex = null, audioPickedThisSession = false, selectedSubtitleIndex = null)
+            }
+            _uiState.value.detail?.let(::seedPersistedTrackSelection)
+        }
+        if (shown(before, before.nextUpPlaybackDetail, before.selectedNextUpFileId) !=
+            shown(after, after.nextUpPlaybackDetail, after.selectedNextUpFileId)
+        ) {
+            // A restore still reading the previous file's picks must not land.
+            markNextUpSelectorInput()
+            _uiState.update {
+                it.copy(
+                    selectedNextUpAudioIndex = null,
+                    nextUpAudioPickedThisSession = false,
+                    selectedNextUpSubtitleIndex = null,
+                )
+            }
+            seedPersistedNextUpTrackSelection()
         }
     }
 
@@ -816,7 +867,12 @@ class TvItemDetailViewModel(
         // gave under an older access policy never lands after it.
         detailLoadJob?.cancel()
         quietDetailJob?.cancel()
-        _uiState.update { it.copy(moreLikeThis = emptyList(), moreLikeThisLoading = false) }
+        // A new load shows no box set row until its own read answers.
+        boxSetGeneration++
+        boxSetJob?.cancel()
+        _uiState.update {
+            it.copy(moreLikeThis = emptyList(), moreLikeThisLoading = false, boxSet = null, boxSetItems = emptyList())
+        }
         detailLoadJob = viewModelScope.launch {
             val similarOwner = recommendationRepository?.captureSimilarAuthority()
             trackChoiceOwner = catalogRepository.captureWatchAuthority()
@@ -828,7 +884,7 @@ class TvItemDetailViewModel(
                             it.copy(
                                 isLoading = false,
                                 detail = null,
-                                error = "This title is not available on Android TV.",
+                                error = UiText.Res(CommonR.string.detail_error_notOnTv),
                             )
                         }
                         return@launch
@@ -865,6 +921,7 @@ class TvItemDetailViewModel(
                         }
                     }
                     loadMoreLikeThis(detail, similarOwner, similarRun)
+                    loadBoxSet(detail)
                 }
                 is ApiResult.Error -> _uiState.update {
                     it.copy(
@@ -873,11 +930,11 @@ class TvItemDetailViewModel(
                         // refuses; drop the copy seedCachedDetail painted so the
                         // screen shows the error, not stale actions.
                         detail = if (result.isAccessRefusal()) null else it.detail,
-                        error = result.message.ifBlank { "Failed to load details" },
+                        error = result.errorText(CommonR.string.detail_error_loadFailed),
                     )
                 }
                 is ApiResult.NetworkError -> _uiState.update {
-                    it.copy(isLoading = false, error = "Network error. Check your connection.")
+                    it.copy(isLoading = false, error = UiText.Res(CommonR.string.catalog_error_network))
                 }
             }
         }
@@ -941,7 +998,42 @@ class TvItemDetailViewModel(
         // a pick; the series refresh keeps the loaded episode detail, so
         // re-read it.
         if (nextUpPlayed || pickedBefore.isNotEmpty()) refreshNextUpPlaybackDetail()
+        applySeriesPlaybackReturn()
         quietRefresh()
+    }
+
+    /**
+     * Back from playing this series: select the episode the player handed back
+     * (tvOS `SeriesPlaybackReturn`) — the one playback ended on, or the next
+     * one when it was finished.
+     */
+    private fun applySeriesPlaybackReturn() {
+        val detail = _uiState.value.detail ?: return
+        if (detail.type.lowercase() != "series") return
+        val target = TvDetailTrackSelectionSession.consumeSeriesReturn(
+            detail.contentId,
+            identityTransitions.generation.value,
+        ) ?: return
+        pendingReturnEpisodeId = target.episodeId
+        pendingReturnSeason = target.seasonNumber
+        selectPendingReturnEpisode()
+    }
+
+    /** Selects [pendingReturnEpisodeId] once its season is on the page. */
+    private fun selectPendingReturnEpisode() {
+        val id = pendingReturnEpisodeId ?: return
+        val state = _uiState.value
+        if ((state.carouselEpisodes + state.episodes).none { it.contentId == id }) {
+            val season = pendingReturnSeason
+            if (season != null && season != state.selectedSeason) {
+                onSeasonSelected(season)
+                // Selecting a season drops a pending return; this one is ours.
+                pendingReturnEpisodeId = id
+            }
+            return
+        }
+        onSeriesEpisodeActivated(id)
+        _uiState.update { it.copy(carouselJump = TvEpisodeCarouselJump(id, ++carouselJumpRevision)) }
     }
 
     /**
@@ -1019,7 +1111,7 @@ class TvItemDetailViewModel(
             _uiState.update {
                 val returnedDetail = it.detail?.withPlaybackReturn(saved)
                 val resolvedFileId = returnedDetail?.let { detail ->
-                    resolveTvTrackSelectionVersion(detail, saved.fileId, it.preferredQuality)?.fileId
+                    resolveTvTrackSelectionVersion(detail, saved.fileId, it.selectedEditionId, it.preferredQuality)?.fileId
                 }
                 val tracksStillMatch = saved.trackFileId == null || saved.trackFileId == resolvedFileId
                 it.copy(
@@ -1051,15 +1143,29 @@ class TvItemDetailViewModel(
             if (overlaid != current) {
                 _uiState.update { it.copy(detail = overlaid) }
             }
+            // Read after the player's final progress lands, so the answer
+            // includes it; a stalled stop only delays the read.
+            val settled = playbackReturn == null ||
+                withTimeoutOrNull(PLAYBACK_SETTLE_WAIT_MS) { awaitPlaybackSettled() } != null
             when (val result = catalogRepository.getItemDetail(
                 contentId,
                 libraryId = libraryId,
                 // An access-change refresh must not reuse a pre-change warm-up.
                 joinWarmup = !showRefusal,
+                // Nor may a return from the player settle on a pre-playback answer;
+                // if this read fails, the page keeps the exit spot it already shows.
+                fresh = playbackReturn != null,
             )) {
                 is ApiResult.Success -> {
-                    val detail = withLocalProgress(result.data)
-                        .let { refreshed -> playbackReturn?.let(refreshed::withPlaybackReturn) ?: refreshed }
+                    // The playback just closed finished the title: the server
+                    // reset its resume point (#842). Neither the player's exit
+                    // spot nor a local sample from before it may bring one back.
+                    val detail = if (playbackReturn != null && result.data.isWatchedWithoutResume()) {
+                        result.data
+                    } else {
+                        withLocalProgress(result.data)
+                            .let { refreshed -> playbackReturn?.let(refreshed::withPlaybackReturn) ?: refreshed }
+                    }
                     if (!isTvHiddenMediaType(detail.type)) {
                         _uiState.update {
                             it.copy(
@@ -1075,14 +1181,23 @@ class TvItemDetailViewModel(
                         it.copy(
                             isLoading = false,
                             detail = null,
-                            error = result.message.ifBlank { "Failed to load details" },
+                            error = result.errorText(CommonR.string.detail_error_loadFailed),
                         )
                     }
                 }
                 // Quiet refresh: on failure keep showing what we have.
                 is ApiResult.NetworkError -> Unit
             }
+            // The stop outlasted the wait: read again once it lands. A newer
+            // refresh cancels this one, so it cannot overwrite a later answer.
+            if (!settled) {
+                awaitPlaybackSettled()
+                quietRefresh()
+            }
         }
+        // Watched badges in the box set row follow the player and
+        // a watched change too.
+        loadBoxSet(current)
         val seriesId = when (current.type.lowercase()) {
             "series" -> current.contentId
             "season", "episode" -> current.seriesId?.takeIf { it.isNotBlank() }
@@ -1400,6 +1515,12 @@ class TvItemDetailViewModel(
         }
     }
 
+    /** Picks an edition: Version goes back to Auto within it. */
+    fun onEditionSelected(editionId: String) {
+        _uiState.update { it.copy(selectedEditionId = editionId) }
+        onVersionSelected(null)
+    }
+
     fun onVersionSelected(fileId: Int?) {
         // Track indexes are file-specific; clear them so a stale index can't
         // carry over to a different version's track list.
@@ -1515,7 +1636,7 @@ class TvItemDetailViewModel(
 
     /** The exact version the Auto/display/player policy currently resolves. */
     private fun selectedVersionFor(state: TvItemDetailUiState, detail: ItemDetail): FileVersion? {
-        return resolveTvTrackSelectionVersion(detail, state.selectedFileId, state.preferredQuality)
+        return resolveTvTrackSelectionVersion(detail, state.selectedFileId, state.selectedEditionId, state.preferredQuality)
     }
 
     /**
@@ -1548,7 +1669,12 @@ class TvItemDetailViewModel(
         selectedSubtitleIndex: Int?,
         preferredQuality: String?,
     ) {
-        val version = resolveTvTrackSelectionVersion(detail, selectedFileId, preferredQuality) ?: return
+        val version = resolveTvTrackSelectionVersion(
+            detail,
+            selectedFileId,
+            _uiState.value.selectedEditionId,
+            preferredQuality,
+        ) ?: return
         val selection = buildTrackSelectionPersistence(
             targetContentId = targetContentId,
             version = version,
@@ -1600,7 +1726,7 @@ class TvItemDetailViewModel(
     private fun seedSessionTrackSelection(detail: ItemDetail) {
         val saved = TvDetailTrackSelectionSession.recall(contentId) ?: return
         val state = _uiState.value
-        val version = resolveTvTrackSelectionVersion(detail, saved.fileId, state.preferredQuality)
+        val version = resolveTvTrackSelectionVersion(detail, saved.fileId, state.selectedEditionId, state.preferredQuality)
         val tracksBelongToVersion = saved.trackFileId == null || saved.trackFileId == version?.fileId
         val (audio, subtitle) = sessionTracksConsistentWithSeriesChoice(
             detail = detail,
@@ -1623,6 +1749,7 @@ class TvItemDetailViewModel(
         if (_uiState.value.selectedSeason == seasonNumber) return
         seasonSelectionGeneration += 1
         pendingCarouselEdge = null
+        pendingReturnEpisodeId = null
         pendingCarouselSeasonJump = seasonNumber
         // A focused episode belongs to the old season. The newly loaded rail
         // chooses its own suggested/current episode, exactly like tvOS.
@@ -1648,7 +1775,7 @@ class TvItemDetailViewModel(
 
     /**
      * Series is one in-place browsing page: focus, not a pushed episode-detail
-     * route, owns the active episode. `null` restores Show mode's suggested
+     * route, owns the active episode. `null` restores the series overview's suggested
      * episode while a concrete id updates the hero and playback selector.
      */
     fun onSeriesEpisodeActivated(contentId: String?) {
@@ -1658,6 +1785,7 @@ class TvItemDetailViewModel(
             (state.carouselEpisodes.ifEmpty { state.episodes }).firstOrNull { it.contentId == id }
         }
         pendingCarouselEdge = null
+        pendingReturnEpisodeId = null
         if (active != null) {
             pendingCarouselSeasonJump = null
             _uiState.update { it.copy(carouselJump = null) }
@@ -1677,7 +1805,7 @@ class TvItemDetailViewModel(
             }
         }
         activeSeriesEpisodeContentId = active?.contentId
-        updateNextUp(active ?: resolveNextUpEpisode(_uiState.value.episodes))
+        if (active != null) updateNextUp(active) else refreshNextUp(_uiState.value.episodes)
         if (active != null) {
             if (active.seasonNumber != state.selectedSeason) publishCarousel()
             prefetchCarouselNeighbors()
@@ -1726,6 +1854,7 @@ class TvItemDetailViewModel(
                 }
             }
         }
+        selectPendingReturnEpisode()
         prefetchCarouselNeighbors()
     }
 
@@ -1872,6 +2001,9 @@ class TvItemDetailViewModel(
     private var quietPlaybackReturn: TvDetailTrackSelectionSession.Saved? = null
     private var nextUpDetailJob: Job? = null
     private var activeSeriesEpisodeContentId: String? = null
+    /** Episode a playback return selects once its season loads, and that season. */
+    private var pendingReturnEpisodeId: String? = null
+    private var pendingReturnSeason: Int? = null
     // A seasons refresh may complete after the viewer has already changed the
     // selected chip. Preserve that newer choice instead of replaying the
     // refresh request's initial display plan.
@@ -2177,6 +2309,10 @@ class TvItemDetailViewModel(
      * `loadSeriesNextUpPlaybackDetail` / `loadSeasonNextUpPlaybackDetail`.
      */
     private fun refreshNextUp(episodes: List<EpisodeListItem>) {
+        // While a newly selected season loads, `episodes` still holds the
+        // previous season as a placeholder. That load refreshes next-up when
+        // it lands; resolving one now would let Play launch the old season.
+        if (loadedSeason != _uiState.value.selectedSeason) return
         val active = activeSeriesEpisodeContentId
             ?.let { contentId -> episodes.firstOrNull { it.contentId == contentId } }
         updateNextUp(active ?: resolveNextUpEpisode(episodes))
@@ -2232,6 +2368,7 @@ class TvItemDetailViewModel(
                     isLoadingNextUpPlaybackDetail = false,
                     didLoadNextUpPlaybackDetail = false,
                     selectedNextUpFileId = null,
+                    selectedEditionId = null,
                     selectedNextUpAudioIndex = null,
                     nextUpAudioPickedThisSession = false,
                     selectedNextUpSubtitleIndex = null,
@@ -2256,6 +2393,7 @@ class TvItemDetailViewModel(
                 isLoadingNextUpPlaybackDetail = true,
                 didLoadNextUpPlaybackDetail = false,
                 selectedNextUpFileId = null,
+                selectedEditionId = null,
                 selectedNextUpAudioIndex = null,
                 nextUpAudioPickedThisSession = false,
                 selectedNextUpSubtitleIndex = null,
@@ -2340,12 +2478,27 @@ class TvItemDetailViewModel(
                             it.identity == requestIdentity
                     }
                     val selectionRevision = nextUpSelectorRevision
-                    val selection = resolveNextUpTrackSelection(
+                    var selectionQuality = _uiState.value.preferredQuality
+                    var selection = resolveNextUpTrackSelection(
                         episodeContentId = episodeContentId,
                         detail = playbackDetail,
                         handoff = pending?.handoff,
-                        preferredQuality = _uiState.value.preferredQuality,
+                        preferredQuality = selectionQuality,
                     )
+                    // The restored tracks belong to the file Auto showed for that
+                    // quality. If the preference changed during the read, resolve
+                    // again for the file it shows now, keeping the carried choices.
+                    while (_uiState.value.preferredQuality != selectionQuality &&
+                        ownsNextUpPlaybackDetailRequest(episodeContentId, refreshGeneration)
+                    ) {
+                        selectionQuality = _uiState.value.preferredQuality
+                        selection = resolveNextUpTrackSelection(
+                            episodeContentId = episodeContentId,
+                            detail = playbackDetail,
+                            handoff = pending?.handoff,
+                            preferredQuality = selectionQuality,
+                        )
+                    }
                     if (
                         !ownsNextUpPlaybackDetailRequest(episodeContentId, refreshGeneration) ||
                         captureNextUpIdentity(identityGeneration) != requestIdentity
@@ -2427,9 +2580,9 @@ class TvItemDetailViewModel(
         val selectedVersion = state.selectedNextUpFileId
             ?.let { fileId -> detail.versions.firstOrNull { it.fileId == fileId } }
         val activeVersion = selectTvDetailDisplayVersion(
-            versions = detail.versions,
+            detail = detail,
             selectedFileId = state.selectedNextUpFileId,
-            lastFileId = detail.userData?.lastFileId,
+            selectedEditionId = state.selectedEditionId,
             preferredQuality = state.preferredQuality,
         )
         val subtitleChoices = buildPlaybackSubtitleChoices(
@@ -2460,10 +2613,11 @@ class TvItemDetailViewModel(
         val carriedFileId = resolveEpisodeSourceIntent(handoff?.source, detail.versions)
         val sessionFileId = session?.fileId?.takeIf { fileId -> detail.versions.any { it.fileId == fileId } }
         val selectedFileId = if (sourceSpecified) carriedFileId else sessionFileId
+        // A new next-up target opens on its own last-played edition.
         val selectedVersion = selectTvDetailDisplayVersion(
-            versions = detail.versions,
+            detail = detail,
             selectedFileId = selectedFileId,
-            lastFileId = detail.userData?.lastFileId,
+            selectedEditionId = null,
             preferredQuality = preferredQuality,
         )
             ?: return ResolvedNextUpTrackSelection(selectedFileId, null, null)
@@ -2567,6 +2721,9 @@ class TvItemDetailViewModel(
             _uiState.value.selectedSeason != seasonNumber
         ) return target
         episodeDescriptionRevisions[seasonNumber] = (episodeDescriptionRevisions[seasonNumber] ?: 0L) + 1
+        // This can be the season's first successful read (a season page whose
+        // first episode load failed), so record whose rows these are.
+        loadedSeason = seasonNumber
         _uiState.update { state ->
             val current = state.episodes.associateBy { it.contentId }
             val merged = fresh.sortedBy { it.episodeNumber }
@@ -2612,6 +2769,12 @@ class TvItemDetailViewModel(
         }
     }
 
+    /** As [onEditionSelected], for the series/season next-up selector. */
+    fun onNextUpEditionSelected(editionId: String) {
+        _uiState.update { it.copy(selectedEditionId = editionId) }
+        onNextUpVersionSelected(null)
+    }
+
     fun onNextUpVersionSelected(fileId: Int?) {
         markNextUpSelectorInput()
         _uiState.update {
@@ -2640,7 +2803,7 @@ class TvItemDetailViewModel(
         state.nextUpPlaybackDetail?.let { detail ->
             rememberSeriesAudioChoice(
                 detail,
-                resolveTvTrackSelectionVersion(detail, state.selectedNextUpFileId, state.preferredQuality),
+                resolveTvTrackSelectionVersion(detail, state.selectedNextUpFileId, state.selectedEditionId, state.preferredQuality),
                 index,
             )
         }
@@ -2655,7 +2818,7 @@ class TvItemDetailViewModel(
         state.nextUpPlaybackDetail?.let { detail ->
             rememberSeriesSubtitleChoice(
                 detail,
-                resolveTvTrackSelectionVersion(detail, state.selectedNextUpFileId, state.preferredQuality),
+                resolveTvTrackSelectionVersion(detail, state.selectedNextUpFileId, state.selectedEditionId, state.preferredQuality),
                 index,
             )
         }
@@ -2678,6 +2841,7 @@ class TvItemDetailViewModel(
                 resolveTvTrackSelectionVersion(
                     detail,
                     state.selectedNextUpFileId,
+                    state.selectedEditionId,
                     state.preferredQuality,
                 )?.fileId
             },
@@ -2710,6 +2874,7 @@ class TvItemDetailViewModel(
         val version = resolveTvTrackSelectionVersion(
             playbackDetail,
             selectedFileId,
+            _uiState.value.selectedEditionId,
             _uiState.value.preferredQuality,
         ) ?: return
         viewModelScope.launch {
@@ -2767,6 +2932,29 @@ class TvItemDetailViewModel(
                     audio = selection.audio,
                     subtitle = selection.subtitle,
                     trackFileId = selection.trackFileId,
+                )
+            }
+        }
+    }
+
+    /**
+     * Reads the box set row for a movie. A failed read keeps the row on
+     * screen, as a quiet refresh keeps the rest of the page.
+     */
+    private fun loadBoxSet(detail: ItemDetail) {
+        val run = ++boxSetGeneration
+        boxSetJob?.cancel()
+        boxSetJob = viewModelScope.launch {
+            val result = org.siloserver.silo.viewmodel.loadMovieBoxSet(catalogRepository, personalDataRepository, detail, libraryId)
+            if (run != boxSetGeneration || _uiState.value.detail?.contentId != detail.contentId) return@launch
+            if (result !is ApiResult.Success) return@launch
+            val boxSet = result.data
+            _uiState.update {
+                it.copy(
+                    boxSet = boxSet?.boxSet,
+                    boxSetItems = boxSet?.items.orEmpty().map { movie ->
+                        movie.toSectionItem().copy(positionSeconds = movie.positionSeconds, durationSeconds = movie.durationSeconds)
+                    },
                 )
             }
         }
@@ -3029,6 +3217,27 @@ internal object TvDetailTrackSelectionSession {
 
     fun recall(contentId: String): Saved? = byContent[contentId]
 
+    /** The episode a series page selects when its playback closes. */
+    internal data class SeriesReturn(
+        val seriesId: String,
+        val episodeId: String,
+        val seasonNumber: Int?,
+        /** Identity generation it was recorded under; the page applies it only under the same one. */
+        val identityGeneration: Long?,
+    )
+
+    private var seriesReturn: SeriesReturn? = null
+
+    fun rememberSeriesReturn(target: SeriesReturn) {
+        seriesReturn = target
+    }
+
+    /** Returns the series' pending playback return once, under the generation that recorded it. */
+    fun consumeSeriesReturn(seriesId: String, identityGeneration: Long): SeriesReturn? =
+        seriesReturn
+            ?.takeIf { it.seriesId == seriesId && it.identityGeneration == identityGeneration }
+            ?.also { seriesReturn = null }
+
     /**
      * Returns the pending player-exit progress once, while retaining the
      * session's file and track choices for later detail-screen recreation.
@@ -3045,15 +3254,17 @@ internal object TvDetailTrackSelectionSession {
     }
 }
 
+private fun ItemDetail.isWatchedWithoutResume(): Boolean =
+    userData?.let { it.played && (it.positionSeconds ?: 0.0) <= 0.0 } == true
+
 private fun ItemDetail.withPlaybackReturn(saved: TvDetailTrackSelectionSession.Saved): ItemDetail {
     val position = saved.positionSeconds?.takeIf { it.isFinite() && it >= 0.0 } ?: return this
     val current = userData ?: LeafItemUserData()
     return copy(
-        userData = current.copy(
+        userData = current.withLastPlayedFile(saved.trackFileId).copy(
             isInProgress = position > 0.0,
             positionSeconds = position.takeIf { it > 0.0 },
             durationSeconds = saved.durationSeconds ?: current.durationSeconds,
-            lastFileId = saved.trackFileId ?: current.lastFileId,
         ),
     )
 }
