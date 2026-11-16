@@ -13,6 +13,14 @@ plugins {
     alias(libs.plugins.androidx.baselineprofile)
 }
 
+// WeFlix brand overlay for the generated translation catalog (see the script).
+apply(from = rootProject.file("gradle/weflix-brand-catalog.gradle.kts"))
+
+// An app resource overrides the library's, so this copy of the catalog wins.
+android {
+    sourceSets["main"].res.srcDir(extra["weflixBrandedCatalog"] as Provider<Directory>)
+}
+
 // The languages this app ships (see androidApp's build.gradle.kts).
 val siloLocaleFilters = Properties()
     .apply { rootProject.file("android-shared/silo-locales.properties").reader().use(::load) }

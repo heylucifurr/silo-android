@@ -18,6 +18,14 @@ if (file("google-services.json").isFile) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+// WeFlix brand overlay for the generated translation catalog (see the script).
+apply(from = rootProject.file("gradle/weflix-brand-catalog.gradle.kts"))
+
+// An app resource overrides the library's, so this copy of the catalog wins.
+android {
+    sourceSets["main"].res.srcDir(extra["weflixBrandedCatalog"] as Provider<Directory>)
+}
+
 // The languages this app ships: the ones the generated catalog has
 // translations for (scripts/sync-translations writes the list). Packaging only
 // those also keeps library translations (Media3, AppCompat) out of an app
