@@ -42,6 +42,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.movieDirectorCredit
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
@@ -74,6 +75,10 @@ fun MovieDetailContent(
     boxSet: org.siloserver.silo.model.catalog.CatalogBoxSetDetail? = null,
     onOpenBoxSet: (org.siloserver.silo.model.catalog.CatalogBoxSet) -> Unit = {},
     onBoxSetMovieClick: (contentId: String, libraryId: String) -> Unit = { _, _ -> },
+    /** The collections row; null shows none. */
+    collectionsRow: org.siloserver.silo.viewmodel.ItemCollectionsRow? = null,
+    onCollectionClick: (org.siloserver.silo.model.section.SectionCollectionCard) -> Unit = {},
+    onCollectionItemClick: (org.siloserver.silo.model.catalog.BrowseItem) -> Unit = {},
     isFavorite: Boolean,
     isInWatchlist: Boolean,
     selectedVersionIndex: Int,
@@ -323,9 +328,11 @@ fun MovieDetailContent(
                         onEpisodePlayClick = null,
                         onEpisodeDetailClick = onEpisodeDetailClick,
                         onEpisodeWatchedChange = onEpisodeWatchedChange,
-                        highlightContentId = detail.contentId,
+                        // A folded episode has no card; its row is the current one.
+                        highlightContentId = EpisodeRange.rowIdFor(episodes, detail.contentId),
                         showsSeasonSelector = false,
                         allowsSeasonPaging = false,
+                        episodeLabels = detail.episodeLabels,
                     )
                 }
             }
@@ -359,6 +366,17 @@ fun MovieDetailContent(
                     currentContentId = detail.contentId,
                     onOpenBoxSet = onOpenBoxSet,
                     onMovieClick = onBoxSetMovieClick,
+                )
+            }
+        }
+
+        // The collections holding the movie, below the box set row (web).
+        if (collectionsRow != null) {
+            item(contentType = "detail-collections") {
+                ItemCollectionsRail(
+                    row = collectionsRow,
+                    onCollectionClick = onCollectionClick,
+                    onItemClick = onCollectionItemClick,
                 )
             }
         }
@@ -433,17 +451,18 @@ internal fun DownloadCircleButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
 ) {
+    val clickable = enabled && LocalDetailActionsReady.current
     val isInFlight = progress != null && !isDownloaded
     Box(
         modifier = Modifier
             .size(42.dp)
-            .alpha(if (enabled) 1f else 0.45f)
+            .alpha(if (clickable) 1f else DetailActionDisabledAlpha)
             .clip(CircleShape)
             .background(
                 if (isDownloaded) SiloDetailActionControlActive
                 else SiloDetailActionControl
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = clickable, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (isInFlight) {

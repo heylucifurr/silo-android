@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -111,6 +112,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import org.siloserver.silo.android.cast.engagedStatus
 import org.siloserver.silo.android.ui.components.SiloMenuHeader
+import org.siloserver.silo.common.audiobook.AudiobookText
+import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 
 internal data class SeriesDetailRedirect(
     val seriesContentId: String,
@@ -192,6 +197,13 @@ fun ItemDetailScreen(
     onBoxSetClick: (boxSetId: String, libraryId: String) -> Unit = { _, _ -> },
     /** Opens a movie from a box set row, scoped to the box set's library. */
     onBoxSetMovieClick: (contentId: String, libraryId: String) -> Unit,
+    /** Opens a collection from the collections row. */
+    onCollectionClick: (org.siloserver.silo.model.section.SectionCollectionCard) -> Unit = {},
+    /**
+     * Opens a title from a collection's preview, with no library: a
+     * collection's titles can live in other libraries, as on its own page.
+     */
+    onCollectionItemClick: (contentId: String) -> Unit = {},
     viewModel: ItemDetailViewModel,
     modifier: Modifier = Modifier,
 ) {
@@ -425,7 +437,10 @@ fun ItemDetailScreen(
             // behind while the user drags the edge gesture.
             .background(MaterialTheme.colorScheme.background),
     ) {
-        CompositionLocalProvider(LocalDetailScrollState provides detailScroll) {
+        CompositionLocalProvider(
+            LocalDetailScrollState provides detailScroll,
+            LocalDetailActionsReady provides !state.isProvisional,
+        ) {
         // Only the initial branch change dissolves; metadata refreshes keep
         // the current detail mounted. Loading shares the loaded hero frame.
         val loadedBranch = when {
@@ -568,6 +583,10 @@ fun ItemDetailScreen(
                             },
                             onFavoriteClick = { viewModel.toggleFavorite() },
                             onWatchlistClick = { viewModel.toggleWatchlist() },
+                            onToggleFinished = { viewModel.toggleWatched() },
+                            onPersonClick = onPersonClick,
+                            onItemClick = onSimilarItemClick,
+                            translation = translationSlot,
                             onDownloadClick = audiobookVersion?.let { version ->
                                 {
                                     runDownloadTap(
@@ -677,7 +696,7 @@ fun ItemDetailScreen(
                             ep.userData?.played != true
                         } ?: state.episodes.firstOrNull()
                         val nextEpisodeLabel = nextEpisode?.let { ep ->
-                            episodeCode(resources, ep.seasonNumber, ep.episodeNumber)
+                            episodeNumberText(resources, ep, detail.episodeLabels)
                         }
                         val episodeDownloadRecords by viewModel.downloads.collectAsState()
                         // Series-level roll-up across ALL seasons (state.allEpisodeFileIds
@@ -720,9 +739,7 @@ fun ItemDetailScreen(
                         } else {
                             playbackResumePosition(detail.userData)
                         }
-                        val selectedEpisode = state.episodes.firstOrNull {
-                            it.contentId == state.selectedEpisodeContentId
-                        }
+                        val selectedEpisode = EpisodeRange.rowFor(state.episodes, state.selectedEpisodeContentId)
                         val selectedEpisodeDetail = state.selectedEpisodeDetail
                         // Auto resolves like the movie page and playback, so
                         // the version shown is the one Play and Download use.
@@ -763,11 +780,15 @@ fun ItemDetailScreen(
                             translation = translationSlot,
                             detail = detail,
                             similarItems = state.similarItems,
+                            collectionsRow = state.collectionsRow,
+                            onCollectionClick = onCollectionClick,
+                            onCollectionItemClick = { item -> onCollectionItemClick(item.contentId) },
                             seasons = state.seasons,
                             selectedSeasonNumber = state.selectedSeasonNumber,
                             episodes = state.episodes,
                             episodesBySeason = state.episodesBySeason,
-                            isLoadingEpisodes = state.isLoadingEpisodes,
+                            // A card seed has no episodes yet; show placeholders, not "No episodes".
+                            isLoadingEpisodes = state.isLoadingEpisodes || (state.isProvisional && state.episodes.isEmpty()),
                             isFavorite = state.isFavorite,
                             isInWatchlist = state.isInWatchlist,
                             nextEpisodeLabel = nextEpisodeLabel,
@@ -931,7 +952,10 @@ fun ItemDetailScreen(
                                         // every member, so its fallback text stays English data.
                                         title = episode.title?.takeIf { it.isNotBlank() }
                                             ?: "Episode ${episode.episodeNumber}",
-                                        subtitle = "${detail.title} · S${episode.seasonNumber}·E${episode.episodeNumber}",
+                                        subtitle = "${detail.title} · " + EpisodeLabel.englishText(
+                                            episode.seasonNumber, episode.episodeNumber, detail.episodeLabels, episode.airDate,
+                                            EpisodeCodeStyle.Dotted,
+                                        ),
                                         posterUrl = detail.posterUrl,
                                         fileId = selectedEpisodeVersion?.fileId
                                             ?.takeIf { episode.contentId == selectedEpisode?.contentId },
@@ -1021,6 +1045,9 @@ fun ItemDetailScreen(
                             boxSet = state.boxSet,
                             onOpenBoxSet = { boxSet -> onBoxSetClick(boxSet.id, boxSet.libraryId) },
                             onBoxSetMovieClick = onBoxSetMovieClick,
+                            collectionsRow = state.collectionsRow,
+                            onCollectionClick = onCollectionClick,
+                            onCollectionItemClick = { item -> onCollectionItemClick(item.contentId) },
                             portraitArtwork = portraitArtwork,
                             isFavorite = state.isFavorite,
                             isInWatchlist = state.isInWatchlist,
@@ -1129,7 +1156,9 @@ fun ItemDetailScreen(
                                                 detail.seriesTitle?.takeIf { value -> value.isNotBlank() },
                                                 detail.seasonNumber?.let { season ->
                                                     // Sent to the server for the party: English data.
-                                                    detail.episodeNumber?.let { episode -> "S$season·E$episode" }
+                                                    detail.episodeNumber?.let { episode ->
+                                                        EpisodeLabel.englishText(season, episode, detail.episodeLabels, detail.airDate, EpisodeCodeStyle.Dotted)
+                                                    }
                                                 },
                                             ).joinToString(" · ").ifBlank { null }
                                         } else {
@@ -1204,7 +1233,10 @@ fun ItemDetailScreen(
         }
 
         DetailTopChrome(
-            title = state.detail?.title.orEmpty(),
+            // An audiobook's title without the series locator, as its hero shows it.
+            title = state.detail
+                ?.let { if (isAudiobookItemType(it.type)) AudiobookText.title(it) else it.title }
+                .orEmpty(),
             scroll = detailScroll,
             onBackClick = onBackClick,
             trailing = {
@@ -1216,9 +1248,12 @@ fun ItemDetailScreen(
                             showRemoteTargetPicker = true
                         }
                     },
+                    // Remote playback needs the fetched detail, not the card.
+                    enabled = !state.isProvisional,
                     // Solid pill while a cast session is live, translucent at
                     // rest, so the fill still reports state.
                     modifier = Modifier
+                        .alpha(if (state.isProvisional) DetailActionDisabledAlpha else 1f)
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(

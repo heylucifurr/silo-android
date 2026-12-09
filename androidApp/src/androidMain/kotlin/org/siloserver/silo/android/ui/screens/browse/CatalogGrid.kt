@@ -1,8 +1,13 @@
 package org.siloserver.silo.android.ui.screens.browse
 
+import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
+import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
+import org.siloserver.silo.android.ui.components.sharedArtworkAspectRatio
+import org.siloserver.silo.viewmodel.DetailSeeds
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,7 +18,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
@@ -88,11 +94,17 @@ fun CatalogGrid(
     bottomContentInset: Dp = 0.dp,
     topContentInset: Dp = 0.dp,
     header: (@Composable () -> Unit)? = null,
+    /** Hoisted by a caller that keeps the position while the grid is away, or scrolls it. */
+    gridState: LazyGridState = rememberCatalogGridState(),
 ) {
-    val gridState = rememberLazyGridState()
     // Feeds the shared header's glass when this grid fills For You.
     ReportTabHeaderScrim(gridState)
+    ReportBottomNavPageTop(gridState)
+    val bottomNavPageMovedItself = LocalBottomNavPageMovedItself.current
     val uniqueItems = remember(items) { items.distinctBy { it.contentId } }
+    // Titles not read yet take the shape the loaded ones have: square in an
+    // audiobook library, so rows keep their height as covers fill in.
+    val placeholderAspectRatio = remember(uniqueItems) { sharedArtworkAspectRatio(uniqueItems.map { it.type }) }
     // The session density picks the base cell; the server-driven poster-size
     // preference multiplies it, shifting the adaptive column count.
     val cardWidth = viewDensity.minCardWidth * LocalCardPresentation.current.posterSize.posterScale
@@ -161,18 +173,31 @@ fun CatalogGrid(
         if (previous != null && previous != listKey) gridState.scrollToItem(0)
     }
 
-    Box(modifier = modifier) {
+    // The rail takes the trailing edge.
+    val endPadding = if (letterJump != null) LetterRailReservedWidth + 4.dp else 16.dp
+    BoxWithConstraints(modifier = modifier) {
+        // iOS phone: adaptive poster grid, 110pt minimum card width, 12pt
+        // column spacing, 16pt row spacing, 16pt horizontal page padding.
+        // Laid out as GridCells.Adaptive would, but worked out here so each
+        // card knows its exact width: its badge layer then scales from it
+        // instead of measuring itself in a subcomposition per card, which
+        // was a large part of composing each row that scrolls in.
+        val columns = LocalDensity.current.posterGridColumns(
+            maxWidth = constraints.maxWidth,
+            startPadding = 16.dp,
+            endPadding = endPadding,
+            spacing = MediaGridDefaults.PosterGridHorizontalSpacing,
+            minCardWidth = cardWidth,
+        )
+        val cellWidth = columns.cellWidth
         DeferImagePresentationWhileScrolling(gridState) {
         LazyVerticalGrid(
-            // iOS phone: adaptive poster grid, 110pt minimum card width, 12pt
-            // column spacing, 16pt row spacing, 16pt horizontal page padding.
-            columns = GridCells.Adaptive(cardWidth),
+            columns = GridCells.Fixed(columns.count),
             state = gridState,
             contentPadding = PaddingValues(
                 start = 16.dp,
                 top = 8.dp + topContentInset,
-                // The rail takes the trailing edge.
-                end = if (letterJump != null) LetterRailReservedWidth + 4.dp else 16.dp,
+                end = endPadding,
                 bottom = 8.dp + bottomContentInset,
             ),
             horizontalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridHorizontalSpacing),
@@ -194,9 +219,9 @@ fun CatalogGrid(
                 ) { position ->
                     val item = pager.item(position, pages)
                     if (item != null) {
-                        CatalogGridCard(item, cardWidth, cardSubtitle, onItemClick, reserveTextLines = true)
+                        CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick, reserveTextLines = true)
                     } else {
-                        MediaCardPlaceholder(width = cardWidth)
+                        MediaCardPlaceholder(width = cellWidth, artworkAspectRatio = placeholderAspectRatio)
                     }
                 }
             } else {
@@ -205,7 +230,7 @@ fun CatalogGrid(
                     key = { it.contentId },
                     contentType = { item -> item.type },
                 ) { item ->
-                    CatalogGridCard(item, cardWidth, cardSubtitle, onItemClick)
+                    CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick)
                 }
             }
 
@@ -235,6 +260,7 @@ fun CatalogGrid(
                     jumpJob[0]?.cancel()
                     jumpJob[0] = scope.launch {
                         val position = letterJumpPosition(letter) ?: return@launch
+                        bottomNavPageMovedItself()
                         gridState.scrollToItem(position + headerCount)
                     }
                 },
@@ -248,6 +274,25 @@ fun CatalogGrid(
 }
 
 private const val CatalogPositionContentType = "catalog-position"
+
+/** A poster grid's column count and the width of each column. */
+internal class PosterGridColumns(val count: Int, val cellWidth: Dp)
+
+/**
+ * The columns [GridCells.Adaptive] with [minCardWidth] would make in
+ * [maxWidth] pixels, worked out with its pixel arithmetic so a
+ * [GridCells.Fixed] grid of [PosterGridColumns.count] lays out the same.
+ * [PosterGridColumns.cellWidth] is the narrowest column; Fixed gives the
+ * first few one pixel more when the width doesn't divide evenly.
+ */
+internal fun Density.posterGridColumns(maxWidth: Int, startPadding: Dp, endPadding: Dp, spacing: Dp, minCardWidth: Dp): PosterGridColumns {
+    // The grid rounds each side of its padding on its own.
+    val available = (maxWidth - startPadding.roundToPx() - endPadding.roundToPx()).coerceAtLeast(0)
+    val spacingPx = spacing.roundToPx()
+    val count = maxOf((available + spacingPx) / (minCardWidth.roundToPx() + spacingPx), 1)
+    val cellPx = ((available - spacingPx * (count - 1)) / count).coerceAtLeast(0)
+    return PosterGridColumns(count, cellPx.toDp())
+}
 
 @Composable
 private fun CatalogGridCard(
@@ -275,9 +320,13 @@ private fun CatalogGridCard(
         onClick = {
             heroHandoff?.pendingArtworkUrl = (item.backdropUrl ?: item.posterUrl).takeUnless { hideDetailArtwork }
             heroHandoff?.pendingArtworkThumbhash = if (hideDetailArtwork) null else item.backdropThumbhash ?: item.posterThumbhash
+            DetailSeeds.offer(item)
             onItemClick(item.contentId)
         },
         width = cardWidth,
+        // posterGridColumns gives every cell this width, give or take the
+        // pixel Fixed spreads over the first cells, which badges can't show.
+        widthIsExact = true,
         overlay = OverlayDataExtractor.fromBrowseItem(item),
         actions = actions,
         sharedContentId = item.contentId,

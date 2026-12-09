@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.section.LibraryCollection
+import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.model.section.SectionItem
 
 /**
@@ -423,6 +424,29 @@ fun libraryCollectionDetailRoute(
 ).route
 
 /**
+ * Opens a card of a row of collections. A personal collection opens as the
+ * Collections screen opens it; a server collection opens in [libraryId] (the
+ * card's library unless a library page passes its own) with [mediaScope].
+ * Null when a server collection has no library to open in.
+ */
+fun sectionCollectionCardRoute(
+    card: SectionCollectionCard,
+    libraryId: Int? = card.libraryIdInt,
+    mediaScope: String? = null,
+): String? = if (card.isUserCollection) {
+    Route.CollectionDetail(card.id).route
+} else {
+    libraryId?.let {
+        Route.CollectionDetail(
+            collectionId = card.id,
+            libraryId = it,
+            source = "library_collection",
+            mediaScope = mediaScope,
+        ).route
+    }
+}
+
+/**
  * Continue Watching episodes belong to the unified series detail surface.
  * Preserve the episode as route state so opening (for example) S3E1 loads the
  * parent series, selects Season 3, and focuses that exact episode in its rail.
@@ -445,16 +469,17 @@ internal fun sectionBrowseDetailRoute(item: BrowseItem, libraryId: Int?): String
     }
 }
 
-internal fun continueWatchingDetailRoute(item: SectionItem): String {
+internal fun continueWatchingDetailRoute(item: SectionItem, libraryId: Int? = null): String {
     val seriesId = item.seriesId?.takeIf { it.isNotBlank() }
     return if (item.type.equals("episode", ignoreCase = true) && seriesId != null) {
         Route.ItemDetail(
             contentId = seriesId,
             seasonNumber = item.seasonNumber,
             episodeContentId = item.contentId,
+            libraryId = libraryId,
         ).route
     } else {
-        Route.ItemDetail(item.contentId).route
+        Route.ItemDetail(item.contentId, libraryId = libraryId).route
     }
 }
 

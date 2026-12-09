@@ -237,6 +237,8 @@ val androidTvModule = module {
             reachabilityMonitor = get(),
             userItemStatePort = get(),
             seriesTrackChoiceWriter = get(),
+            activeProfileStore = get(),
+            mediaTransportClient = get(org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER),
         )
     }
     factory {
@@ -281,6 +283,7 @@ val androidTvModule = module {
             bookmarksStore = get(),
             userItemStatePort = get(),
             outboxSyncScheduler = get(),
+            finalPlaybackPositionWriter = get(),
             serverRegistry = get(),
             profileRepository = get(),
             offlineMediaResolver = get(),
@@ -704,6 +707,8 @@ val androidTvModule = module {
             // auto-skip controller, lifecycle, sleep timer).
             playerSettingsStore = get(),
             introAutoSkipController = get(),
+            // A factory binding: this is a second, independent instance.
+            segmentSkipController = get(),
             sessionLifecycle = get(),
             sleepTimer = get(),
             subtitlesRepository = get(),

@@ -155,6 +155,7 @@ import org.siloserver.silo.tv.ui.screens.browse.TvBrowseScreen
 import org.siloserver.silo.tv.ui.screens.calendar.TvCalendarScreen
 import org.siloserver.silo.tv.ui.screens.collections.TvCollectionsScreen
 import org.siloserver.silo.tv.ui.screens.home.TvHomeScreen
+import org.siloserver.silo.tv.ui.screens.home.tvHomeBrowseSectionId
 import org.siloserver.silo.tv.ui.screens.libraries.TvLibrariesScreen
 import org.siloserver.silo.tv.ui.screens.personal.TvFavoritesScreen
 import org.siloserver.silo.tv.ui.screens.personal.TvHistoryScreen
@@ -205,6 +206,7 @@ fun TvMainShell(
         contentId: String,
         seasonNumber: Int?,
         episodeContentId: String?,
+        libraryId: Int?,
     ) -> Unit,
     onOpenLibraryCollectionDetail: (
         libraryId: Int,
@@ -226,7 +228,7 @@ fun TvMainShell(
     /** Opens Change Account: the saved servers and their accounts. */
     onChangeAccount: () -> Unit,
     onPairDevice: () -> Unit,
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit,
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     /** Open the Watch Party hub. */
     onOpenWatchParty: () -> Unit,
     // Plays the first pick of a shuffle started from a library screen.
@@ -250,7 +252,7 @@ fun TvMainShell(
     val serverRegistry: ServerRegistry = koinInject()
     val reachabilityState by reachabilityMonitor.state.collectAsState()
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
-    val requestsResolved by requestsFeatureStore.isResolved.collectAsState()
+    val requestsKnownUnavailable by requestsFeatureStore.isKnownUnavailable.collectAsState()
     val activeServerEntry by serverRegistry.activeEntry.collectAsState()
     val tvLibraryScopeStore: TvLibraryScopeStore = koinInject()
     // One shell-scoped Home owner feeds both the Home screen and General's
@@ -280,6 +282,9 @@ fun TvMainShell(
     // device can only come back from the server.
     var librariesReloadPending by remember { mutableStateOf(false) }
     var librariesRetry by remember { mutableIntStateOf(0) }
+    // Whether a library load has succeeded, so [libraries] is the list TV
+    // shows rather than "not known yet"; see homeCollectionLibraryIds.
+    var librariesKnown by remember { mutableStateOf(false) }
     LaunchedEffect(reachabilityState.status, reachabilityState.lastCheckedAtMs) {
         if (librariesReloadPending && reachabilityState.status == ServerReachabilityStatus.Reachable) librariesRetry++
     }
@@ -304,6 +309,7 @@ fun TvMainShell(
         when (result) {
             is ApiResult.Success -> {
                 value = result.data.visibleOnTv().sortedBy { it.sortOrder }
+                librariesKnown = true
             }
             // Keep what's shown, minus a library hidden since.
             is ApiResult.Error,
@@ -518,18 +524,19 @@ fun TvMainShell(
         // future real resumes (playback/background) should refresh normally.
         suppressFeedRefreshAfterDetail = false
     }
-    val openHomeItemDetail: (String) -> Unit = { contentId ->
+    val openHomeItemDetail: (String, Int?) -> Unit = { contentId, libraryId ->
         restoreContentAfterDetail = true
         detailReturnRoot = TvMainRoute.Home.route
         suppressFeedRefreshAfterDetail = true
-        onOpenItemDetail(contentId)
+        onOpenLibraryItemDetail(contentId, libraryId)
     }
-    val openHomeItemDetailSelection: (String, Int?, String?) -> Unit = { contentId, seasonNumber, episodeContentId ->
-        restoreContentAfterDetail = true
-        detailReturnRoot = TvMainRoute.Home.route
-        suppressFeedRefreshAfterDetail = true
-        onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId)
-    }
+    val openHomeItemDetailSelection: (String, Int?, String?, Int?) -> Unit =
+        { contentId, seasonNumber, episodeContentId, libraryId ->
+            restoreContentAfterDetail = true
+            detailReturnRoot = TvMainRoute.Home.route
+            suppressFeedRefreshAfterDetail = true
+            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, libraryId)
+        }
     val openForYouItemDetail: (String) -> Unit = { contentId ->
         restoreContentAfterDetail = true
         detailReturnRoot = TvMainRoute.ForYou.route
@@ -572,6 +579,28 @@ fun TvMainShell(
         detailReturnRoot = null
         onOpenCollectionDetail(collectionId, title)
     }
+    // A Home collection card returns like a Home item: the feed restores focus
+    // to the card it was opened from.
+    // The libraries whose server collections Home may show: the ones TV
+    // shows this profile (never ebooks), once a load has said which. Null
+    // until then, and Home holds server collections back meanwhile.
+    val homeCollectionLibraryIds = remember(librariesKnown, libraries) {
+        if (librariesKnown) libraries.mapTo(mutableSetOf()) { it.id } else null
+    }
+    val openHomeCollection: (org.siloserver.silo.model.section.SectionCollectionCard) -> Unit = open@{ card ->
+        // Null for a personal collection. Decoding drops server collections
+        // without a library; guard anyway.
+        val libraryId = if (card.isUserCollection) null else card.libraryIdInt ?: return@open
+        restoreContentAfterDetail = true
+        detailReturnRoot = TvMainRoute.Home.route
+        suppressFeedRefreshAfterDetail = true
+        if (libraryId == null) {
+            onOpenCollectionDetail(card.id, card.title)
+        } else {
+            val libraryType = libraries.firstOrNull { it.id == libraryId }?.type.orEmpty()
+            onOpenLibraryCollectionDetail(libraryId, card.id, card.title, libraryType, "library_collection", null)
+        }
+    }
     // A row's full page is an outer route like a detail page, so it takes the
     // same hand-back: Home's feed restores focus to the row's "Explore all"
     // card, and a library's feed does the same through its own return target.
@@ -580,7 +609,7 @@ fun TvMainShell(
         restoreContentAfterDetail = true
         detailReturnRoot = TvMainRoute.Home.route
         suppressFeedRefreshAfterDetail = true
-        onOpenSectionBrowse(section.id, context.sectionTitle(section), null, null)
+        onOpenSectionBrowse(section.tvHomeBrowseSectionId(), context.sectionTitle(section), null, null)
     }
     val openLibrarySection: (org.siloserver.silo.model.section.ResolvedSection, Int, String?) -> Unit =
         { section, libraryId, mediaScope ->
@@ -1060,7 +1089,29 @@ fun TvMainShell(
         }
     }
 
-    LaunchedEffect(currentRoute, visibleRoots, librariesLoaded, showAudiobooksTabResolved, requestsResolved, requestsEnabled) {
+    LaunchedEffect(currentRoute, visibleRoots, librariesLoaded, showAudiobooksTabResolved, requestsKnownUnavailable) {
+        // The Requests page and request details close once the server answers
+        // that requests are off, back to whatever opened them, as Back would:
+        // a detail opened from Search lands on Search, and Requests opened
+        // from a tab lands on that tab. A plain pop saves nothing, so a later
+        // tab switch can't restore a Requests screen (navigateToRoute's
+        // saveState pop would, and the tab would bounce Home every time).
+        // Stacked details ("More like this") share one route pattern, so this
+        // effect would not run again between them: pop the whole run at once.
+        // A restored Requests route (or a return from a title opened there)
+        // stays while the status read runs, or if it fails.
+        fun isRequestsRoute(route: String?) =
+            route == TvMainRoute.Requests.route || route == TvMainRoute.RequestDetail.ROUTE
+        if (isRequestsRoute(currentRoute)) {
+            if (requestsKnownUnavailable) {
+                while (isRequestsRoute(nestedNav.currentDestination?.route) &&
+                    nestedNav.previousBackStackEntry != null
+                ) {
+                    if (!nestedNav.popBackStack()) break
+                }
+            }
+            return@LaunchedEffect
+        }
         // Wait until libraries have actually loaded — before that `visibleRoots`
         // is just Home + Calendar, and a restored/deep-linked `main/movies` route
         // would be wrongly ejected even though that type exists. Likewise wait for
@@ -1068,13 +1119,6 @@ fun TvMainShell(
         // omits Audiobooks, so a restored `main/audiobooks` route would be ejected
         // to Home before the DataStore read completes.
         if (!librariesLoaded || !showAudiobooksTabResolved) return@LaunchedEffect
-        // Requests closes once the server's requests status reads as off. A
-        // restored Requests route (or a return from a title opened there) must
-        // not be ejected while that read runs.
-        if (currentRoute == TvMainRoute.Requests.route) {
-            if (requestsResolved && !requestsEnabled) navigateToRoute(firstTvRoute())
-            return@LaunchedEffect
-        }
         // Only media-root tabs are eligible for the "tab no longer visible"
         // redirect. Non-tab routes (Settings, Favorites, Search, …) map
         // to null and must be left alone — otherwise navigating to Settings
@@ -1323,6 +1367,8 @@ fun TvMainShell(
                             openForYou(null)
                         },
                         onExploreSection = openHomeSection,
+                        onCollectionClick = openHomeCollection,
+                        homeCollectionLibraryIds = homeCollectionLibraryIds,
                         onOpenSettings = {
                             navigateToRoute(TvMainRoute.Settings.route)
                             moveFocusToContent(TvMainRoute.Settings.route)
@@ -1352,6 +1398,8 @@ fun TvMainShell(
                             openForYou(null)
                         },
                         onExploreSection = openHomeSection,
+                        onCollectionClick = openHomeCollection,
+                        homeCollectionLibraryIds = homeCollectionLibraryIds,
                         onOpenSettings = {
                             navigateToRoute(TvMainRoute.Settings.route)
                             moveFocusToContent(TvMainRoute.Settings.route)
@@ -1578,7 +1626,9 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Calendar.route) {
                     TvCalendarScreen(
-                        onOpenItemDetailSelection = onOpenItemDetailSelection,
+                        onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId ->
+                            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, null)
+                        },
                         onInitialContentFocus = {
                             focusState.closeProfileMenuForContent()
                             calendarFocusHandoffPending = false

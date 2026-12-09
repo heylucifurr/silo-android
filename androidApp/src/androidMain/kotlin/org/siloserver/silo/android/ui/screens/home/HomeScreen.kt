@@ -56,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil3.imageLoader
 import coil3.request.ImageRequest
+import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.TabContentGap
 import org.siloserver.silo.android.ui.components.TabContentTop
 import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
@@ -126,9 +127,10 @@ private data class WarmedSeriesArtwork(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    onItemClick: (String) -> Unit,
-    onContinueWatchingItemClick: (SectionItem) -> Unit,
-    onPlayClick: (String, Double?) -> Unit,
+    /** Opens a title's detail, in the row's library when the row names one ([ResolvedSection.libraryIdInt]). */
+    onItemClick: (contentId: String, libraryId: Int?) -> Unit,
+    onContinueWatchingItemClick: (item: SectionItem, libraryId: Int?) -> Unit,
+    onPlayClick: (contentId: String, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     /**
      * Opens the coming-soon detail page for a curated "Most anticipated" slide
      * the library does not own yet. Such a card has no catalog item, so it must
@@ -137,7 +139,8 @@ fun HomeScreen(
     onComingSoonClick: (mediaType: String, tmdbId: Int) -> Unit = { _, _ -> },
     /** Opens a row's full page ("Explore all"). */
     onExploreSection: ((org.siloserver.silo.model.section.ResolvedSection) -> Unit)? = null,
-    onBottomNavMinimizedChange: (Boolean) -> Unit = {},
+    /** Opens a card of a row of collections. */
+    onCollectionClick: ((org.siloserver.silo.model.section.SectionCollectionCard) -> Unit)? = null,
     viewModel: HomeViewModel,
     activeProfile: Profile?,
     onSearchClick: () -> Unit,
@@ -150,6 +153,10 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsState()
+    androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
+        viewModel.onShown(refreshOnResume = true)
+        onPauseOrDispose { viewModel.onHidden() }
+    }
     val sectionPreferences: HomeSectionPreferencesStore = koinInject()
     val preferenceRevision by sectionPreferences.revision.collectAsState()
     val serverRegistry: ServerRegistry = koinInject()
@@ -158,7 +165,7 @@ fun HomeScreen(
     val sections = state.sections
     val profileScopeId = activeEntry?.profileId ?: activeProfile?.id
     val activeAccountId = activeEntry?.accountId
-    val populatedServerSections = remember(sections) { sections.filter { it.items.isNotEmpty() } }
+    val populatedServerSections = remember(sections) { sections.filter { it.hasCards } }
     // A `featured` row is the administrator's hero (admin → Sections → Hero
     // banner). It renders as the hero carousel at the top of Home and is
     // filtered out of the rows below, matching the web hero and the TV marquee.
@@ -193,10 +200,11 @@ fun HomeScreen(
     val seriesWarmTargets = remember(regularSections) {
         regularSections
             .asSequence()
+            // A row in one library opens its series there, which skips the
+            // unscoped reads this warms (see the tap warm-up below).
             .filter { section ->
-                section.sectionType == "continue_watching" ||
-                    section.sectionType == "in_progress" ||
-                    section.sectionType == "next_up"
+                section.libraryIdInt == null &&
+                    section.sectionType in setOf("continue_watching", "in_progress", "next_up")
             }
             .flatMap { it.items.asSequence() }
             .mapNotNull { item ->
@@ -303,31 +311,9 @@ fun HomeScreen(
     val heroOnScreen by remember(hero?.id) {
         derivedStateOf { hero != null && listState.firstVisibleItemIndex <= 1 }
     }
+    ReportBottomNavPageTop(listState)
     val currentDiagnosticsSections by rememberUpdatedState(regularSections)
     val currentHeroPresent by rememberUpdatedState(hero != null)
-    val currentBottomNavCallback by rememberUpdatedState(onBottomNavMinimizedChange)
-    LaunchedEffect(listState) {
-        var previousIndex = listState.firstVisibleItemIndex
-        var previousOffset = listState.firstVisibleItemScrollOffset
-        snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress,
-            )
-        }.collect { (index, offset, isScrolling) ->
-            val isAtTop = index == 0 && offset == 0
-            if (isAtTop) {
-                currentBottomNavCallback(false)
-            } else if (isScrolling) {
-                val movingDown = index > previousIndex ||
-                    (index == previousIndex && offset > previousOffset)
-                if (movingDown) currentBottomNavCallback(true)
-            }
-            previousIndex = index
-            previousOffset = offset
-        }
-    }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
             .distinctUntilChanged()
@@ -432,7 +418,7 @@ fun HomeScreen(
                             item(key = "homeHero-${heroSection.id}") {
                                 HomeHeroCarousel(
                                     section = heroSection,
-                                    onItemClick = { item -> onItemClick(item.contentId) },
+                                    onItemClick = { item -> onItemClick(item.contentId, heroSection.libraryIdInt) },
                                     onComingSoonClick = { item ->
                                         item.anticipatedDetailTarget?.let { (type, tmdbId) ->
                                             onComingSoonClick(type, tmdbId)
@@ -451,6 +437,9 @@ fun HomeScreen(
                             val opensUnifiedSeriesDetail =
                                 section.sectionType == "continue_watching" ||
                                     section.sectionType == "in_progress"
+                            // A row filtered to one library opens its cards
+                            // there, as that library's page does.
+                            val libraryId = section.libraryIdInt
                             HomeSectionRow(
                                 section = section,
                                 onItemClick = itemClick@ { contentId ->
@@ -500,16 +489,21 @@ fun HomeScreen(
                                         // The series page reads this route cache-first,
                                         // which only Home's warm-up keeps fresh. For a
                                         // row it has not warmed, start those reads now
-                                        // so the page joins them.
+                                        // so the page joins them. A page opened in a
+                                        // library skips the cache and these unscoped
+                                        // reads, so warm nothing for it.
                                         val target = SeriesWarmTarget(seriesId, item.seasonNumber, item.contentId)
-                                        if (warmedSeriesArtwork[seriesId] == null || target !in seriesWarmTargets) {
+                                        if (
+                                            libraryId == null &&
+                                            (warmedSeriesArtwork[seriesId] == null || target !in seriesWarmTargets)
+                                        ) {
                                             tapWarmupScope.startSeriesWarmup(catalogRepository, target)
                                         }
-                                        onContinueWatchingItemClick(item)
+                                        onContinueWatchingItemClick(item, libraryId)
                                     } else if (opensUnifiedSeriesDetail && item != null) {
-                                        onContinueWatchingItemClick(item)
+                                        onContinueWatchingItemClick(item, libraryId)
                                     } else {
-                                        onItemClick(contentId)
+                                        onItemClick(contentId, libraryId)
                                     }
                                 },
                                 onItemPlay = { item ->
@@ -520,9 +514,9 @@ fun HomeScreen(
                                     // send audiobooks to their detail page, which dispatches
                                     // audiobook playback correctly.
                                     if (isAudiobookItemType(item.type)) {
-                                        onItemClick(item.contentId)
+                                        onItemClick(item.contentId, libraryId)
                                     } else {
-                                        onPlayClick(item.contentId, item.positionSeconds)
+                                        onPlayClick(item.contentId, item.positionSeconds, libraryId)
                                     }
                                 },
                                 onSetWatched = viewModel::setWatched,
@@ -530,6 +524,8 @@ fun HomeScreen(
                                 onToggleWatchlist = viewModel::toggleWatchlist,
                                 onRemoveFromHome = viewModel::dismissFromHome,
                                 onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
+                                onCollectionClick = onCollectionClick,
+                                activeProfileId = profileScopeId,
                             )
                         }
 

@@ -1343,11 +1343,12 @@ fun TvAppNavigation(
                 onOpenBoxSet = { boxSet ->
                     navController.navigate(TvRoute.BoxSet(boxSet.id, boxSet.libraryId).route) { launchSingleTop = true }
                 },
-                onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId ->
+                onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId, libraryId ->
                     navController.navigateToTvItemDetail(
                         contentId = contentId,
                         seasonNumber = seasonNumber,
                         episodeContentId = episodeContentId,
+                        libraryId = libraryId,
                     )
                 },
                 onOpenWatchParty = {
@@ -1420,7 +1421,7 @@ fun TvAppNavigation(
                 onPlayShuffle = { shuffle, libraryId ->
                     navController.navigateToTvShufflePlayback(shuffle, libraryId, lastPlaybackNavigation)
                 },
-                onPlayItem = { playContentId, itemType, resumePositionSeconds ->
+                onPlayItem = { playContentId, itemType, resumePositionSeconds, libraryId ->
                     // A fast double Select otherwise stacks a second player,
                     // starting two sessions and leaving Back on a duplicate.
                     watchPartyPlayGuard.requestPlay {
@@ -1430,6 +1431,7 @@ fun TvAppNavigation(
                                 contentId = playContentId,
                                 fileId = null,
                                 resumePositionSeconds = resumePositionSeconds,
+                                libraryId = libraryId,
                             ),
                             contentId = playContentId,
                             lastPlaybackNavigation = lastPlaybackNavigation,
@@ -1601,6 +1603,23 @@ fun TvAppNavigation(
                 },
                 onBoxSetMovie = { movieContentId, boxSetLibraryId ->
                     navController.navigateToTvItemDetail(movieContentId, libraryId = boxSetLibraryId.toIntOrNull())
+                },
+                onOpenCollection = { card, libraryType ->
+                    val collectionLibraryId = card.libraryIdInt
+                    if (card.isUserCollection) {
+                        navController.navigate(TvRoute.CollectionDetail(card.id, card.title).route) { launchSingleTop = true }
+                    } else if (collectionLibraryId != null) {
+                        // The library's type picks the page's sorts and
+                        // filters, as a Home collection card does.
+                        navController.navigate(
+                            TvRoute.LibraryCollectionDetail(
+                                collectionLibraryId, card.id, card.title, libraryType, "library_collection", null,
+                            ).route,
+                        ) { launchSingleTop = true }
+                    }
+                },
+                onCollectionItem = { itemContentId ->
+                    navController.navigateToTvItemDetail(itemContentId)
                 },
             )
         }

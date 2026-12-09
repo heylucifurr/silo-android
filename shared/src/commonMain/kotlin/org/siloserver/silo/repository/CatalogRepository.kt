@@ -59,6 +59,11 @@ class CatalogRepository(
      * leaves composition.
      */
     private val detailRequestScope = CoroutineScope(SupervisorJob() + requestDispatcher)
+
+    init {
+        // A detail page's card seed belongs to the identity it was tapped under.
+        org.siloserver.silo.viewmodel.DetailSeeds.bindIdentity(identityTransitions.generation)
+    }
     private val detailRequestMutex = Mutex()
     private data class DetailRequestKey(
         val identityGeneration: Long,
@@ -90,6 +95,18 @@ class CatalogRepository(
     suspend fun libraryHasItems(libraryId: Int, mediaType: String? = null): Boolean? =
         when (val result = catalogApi.getCatalog(libraryId = libraryId, mediaType = mediaType, limit = 1, skipTotal = true)) {
             is ApiResult.Success -> result.data.items.isNotEmpty()
+            else -> null
+        }
+
+    /**
+     * The library's exact size under [mediaType] (a mixed library's Movies or
+     * Series side), for the phone Libraries header. Null when the server
+     * could not answer or can only estimate it. Read straight from the API,
+     * like [libraryHasItems], so the one-item page never reaches the cache.
+     */
+    suspend fun libraryCount(libraryId: Int, mediaType: String? = null): Int? =
+        when (val result = catalogApi.getCatalog(libraryId = libraryId, mediaType = mediaType, limit = 1)) {
+            is ApiResult.Success -> result.data.total.takeIf { result.data.totalExact != false }
             else -> null
         }
 
@@ -245,6 +262,14 @@ class CatalogRepository(
      */
     suspend fun getItemBoxSet(contentId: String, libraryId: Int? = null): ApiResult<CatalogBoxSetDetail?> =
         catalogApi.getItemBoxSet(contentId, libraryId, artwork.request(ArtworkSurface.SIMILAR))
+
+    /**
+     * The collections holding [contentId], for the collections row on a movie
+     * or series page. Live only, like [getItemBoxSet]; the cards are sized as
+     * a poster rail.
+     */
+    suspend fun getItemCollections(contentId: String, libraryId: Int? = null): ApiResult<org.siloserver.silo.model.catalog.ItemCollections> =
+        catalogApi.getItemCollections(contentId, libraryId, artwork.request(ArtworkSurface.SIMILAR))
 
     /**
      * Box sets matching a search, best match first. Box sets only come from
