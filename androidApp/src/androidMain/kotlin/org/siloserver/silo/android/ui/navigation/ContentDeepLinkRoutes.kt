@@ -18,8 +18,13 @@ internal val APP_LINK_SCHEMES = setOf("weflix", "silo")
  * Routing is by URL host with the content id as the first path segment:
  *
  * - `weflix://downloads`          → the Downloads tab
+ * - `weflix://live`               → the Live TV guide
+ * - `weflix://live/<channelId>`   → watching that channel
  * - `weflix://item/<contentId>`   → item detail
  * - `weflix://play/<contentId>`   → the player (immediate playback)
+ *
+ * `weflix://live-tv` is the older name of `weflix://live`. Saved links and
+ * shortcuts still use it, so both work.
  *
  * Auth gating is inherited from the pendingExternalRoute mechanism: a link
  * opened before sign-in stays queued until the authenticated graph shows.
@@ -46,6 +51,9 @@ internal fun contentDeepLinkRouteOrNull(rawUri: String?): String? {
 
     return when (uri.host?.lowercase()) {
         "downloads" -> Route.Downloads.route
+        // The guide, or a channel by id. A profile without Live TV lands on
+        // the screen's own "not available" state.
+        "live", "live-tv" -> if (contentId.isBlank()) Route.LiveTv.route else Route.LiveTvChannel(contentId).route
         "item" -> contentId.takeIf { it.isNotBlank() }?.let { Route.ItemDetail(it).route }
         "play" -> contentId.takeIf { it.isNotBlank() }?.let {
             Route.Player(
@@ -60,7 +68,7 @@ internal fun contentDeepLinkRouteOrNull(rawUri: String?): String? {
     }
 }
 
-private fun URI.queryParameter(name: String): String? = rawQuery
+internal fun URI.queryParameter(name: String): String? = rawQuery
     ?.split('&')
     ?.asSequence()
     ?.map { part -> part.substringBefore('=') to part.substringAfter('=', "") }

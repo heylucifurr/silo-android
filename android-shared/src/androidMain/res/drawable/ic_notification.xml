@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The W of the weflix wordmark for notifications: Android draws only a small icon's shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="160"
+    android:viewportHeight="160">
+    <group
+        android:translateX="30"
+        android:translateY="16.5">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M0,0 L22,0 L31,97 L41,0 L63,0 L71,94 L82,0 L100,0 L84,117 L58,121 L50,58 L42,123 L15,127 Z" />
+    </group>
+</vector>

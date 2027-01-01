@@ -1,9 +1,12 @@
 package org.siloserver.silo.common.discovery
 
+import org.siloserver.silo.common.brand.APP_BRAND_NAME
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CancellationException
@@ -27,6 +30,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.siloserver.silo.common.ui.marquee.ServerBranding
 import org.siloserver.silo.network.SiloJson
+import org.siloserver.silo.network.ANONYMOUS_USER_AGENT
 import org.siloserver.silo.network.api.DefaultServerIdentityApi
 import org.siloserver.silo.network.api.ServerIdentityProbe
 import org.siloserver.silo.network.createPlatformHttpClient
@@ -268,7 +272,7 @@ class LanServerDiscovery(
             if (probe !is ServerIdentityProbe.Identity || probe.serverId != entry.serverId) continue
             val name = withTimeoutOrNull(PROBE_TIMEOUT_MS) { fetchName(origin) }?.trim()?.takeIf { it.isNotEmpty() }
                 ?: entry.instanceName.trim().takeIf { it.isNotEmpty() }
-                ?: "Silo"
+                ?: APP_BRAND_NAME
             return DiscoveredServer(serverId = probe.serverId, name = name, url = origin)
         }
         return null
@@ -347,7 +351,10 @@ class LanServerProbe {
 
     /** The JSON object [serverUrl] answers at [path], or null for anything else or anything larger. */
     private suspend fun readObject(serverUrl: String, path: String): JsonObject? = try {
-        client.prepareGet(serverUrl.trimEnd('/') + path).execute { response ->
+        client.prepareGet(serverUrl.trimEnd('/') + path) {
+            // The full agent names the app version and device.
+            header(HttpHeaders.UserAgent, ANONYMOUS_USER_AGENT)
+        }.execute { response ->
             if (!response.status.isSuccess()) return@execute null
             val body = response.bodyAsChannel().readRemaining(MAX_BODY_BYTES + 1L).readByteArray()
             if (body.size > MAX_BODY_BYTES) return@execute null

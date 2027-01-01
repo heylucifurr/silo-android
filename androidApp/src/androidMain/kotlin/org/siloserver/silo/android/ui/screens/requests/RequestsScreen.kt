@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -27,6 +28,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.rememberHazeState
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.components.EmptyStateView
@@ -34,6 +37,8 @@ import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
 import org.siloserver.silo.android.ui.components.rememberShimmerProgress
 import org.siloserver.silo.android.ui.components.skeleton
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
+import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -56,18 +61,25 @@ fun RequestsScreen(
     onRequestDetailClick: (mediaType: String, tmdbId: Int) -> Unit,
     onLibraryItemClick: (String) -> Unit,
     onDiscoverRowClick: (key: String, title: String) -> Unit,
-    headerActions: @Composable () -> Unit = {},
+    /** Trailing actions of the pinned bar; the glass is the page beneath them. */
+    headerActions: @Composable (glass: HazeState) -> Unit = {},
     viewModel: RequestsViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick)
 
+    val glass = rememberHazeState()
+    val listState = rememberLazyListState()
+    ReportBottomNavPageTop(listState)
+    OnTabReselected { listState.animateScrollToItem(0) }
     RequestsLargeTitlePage(
         title = stringResource(CommonR.string.requests_title),
         onBackClick = onBackClick,
         isRefreshing = state.isRefreshing,
         onRefresh = viewModel::refresh,
-        actions = headerActions,
+        listState = listState,
+        glass = glass,
+        actions = { headerActions(glass) },
     ) {
         item(key = "search", contentType = "search") {
             RequestsSearchField(

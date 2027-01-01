@@ -26,6 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 
@@ -51,12 +54,18 @@ internal fun RequestsLargeTitlePage(
     listState: LazyListState = rememberLazyListState(),
     /** Gap between list items; grouped-row pages pass zero and space their own sections. */
     itemSpacing: Dp = 24.dp,
+    /** Registers the scrolling page as the source of the glass [actions] draw. */
+    glass: HazeState? = null,
     actions: @Composable () -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BarHeight
-    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // As a tab, the page scrolls beneath the tab bar, whose height this carries.
+    val bottomInset = maxOf(
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+        LocalBottomChromeInset.current,
+    )
     val titleProgress by remember(listState, density) {
         derivedStateOf {
             if (listState.firstVisibleItemIndex > 0) {
@@ -73,7 +82,7 @@ internal fun RequestsLargeTitlePage(
             isRefreshing = isRefreshing,
             onRefresh = onRefresh,
             state = pullState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(if (glass != null) Modifier.hazeSource(glass) else Modifier),
             indicator = {
                 PullToRefreshDefaults.Indicator(
                     state = pullState,

@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.common.startup.OFFERS_SERVER_SWITCHING
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,7 +41,7 @@ fun TvSignOutDialog(
     val account = accountName ?: activeAccount?.username?.takeIf { it.isNotBlank() }
     val server = serverName ?: activeEntry?.displayName
     val targetServerId = serverId ?: activeEntry?.id
-    val offerRemoveServer = targetServerId != null && accounts.count { it.serverId == targetServerId } <= 1
+    val offerRemoveServer = OFFERS_SERVER_SWITCHING && targetServerId != null && accounts.count { it.serverId == targetServerId } <= 1
     TvDialog(
         title = tvSignOutTitle(account, server),
         message = stringResource(

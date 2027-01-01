@@ -2,6 +2,8 @@ package org.siloserver.silo.model.section
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.catalog.OverlaySummary
 
@@ -31,6 +33,7 @@ data class SectionItem(
     val studios: List<String> = emptyList(),
     val networks: List<String> = emptyList(),
     @SerialName("show_status") val showStatus: String? = null,
+    @SerialName("last_air_date") val lastAirDate: String? = null,
     @SerialName("overlay_summary") val overlaySummary: OverlaySummary? = null,
     val overview: String? = null,
     @SerialName("item_source") val itemSource: String? = null,
@@ -53,10 +56,16 @@ data class SectionItem(
     @SerialName("logo_url") val logoUrl: String? = null,
     /**
      * On a curated "Most anticipated" hero slide: `in_library`, `unreleased` or
-     * `released_unowned`. Absent on every other card, which is how a client
-     * tells a coming-soon slide from an ordinary library item.
+     * `released_unowned`. Absent on every other card. Read it through
+     * [availability], which also covers servers that predate this field.
      */
-    val availability: String? = null,
+    @SerialName("anticipated_availability") val anticipatedAvailability: String? = null,
+    /**
+     * The card's availability badge, an object on current servers. Older ones
+     * sent the anticipated state here as text, so the type stays open: a strict
+     * one would fail the whole row.
+     */
+    @SerialName("availability") val cardAvailability: JsonElement? = null,
     /** On an anticipated slide the library lacks: its TMDB id. Absent elsewhere. */
     @SerialName("tmdb_id") val tmdbId: Int? = null,
     /** Calendar release date (`YYYY-MM-DD`). Carried by anticipated slides. */
@@ -83,10 +92,11 @@ data class ResolvedSection(
     @SerialName("section_type") val sectionType: String,
     val title: String,
     /**
-     * The shared catalog key whose English is [title] (`home.section.*`),
-     * present only while the title is the server's own text, with its named
-     * arguments. A client that has the key shows its translation; otherwise
-     * [title]. Absent on servers that predate it and for titles someone typed.
+     * The shared catalog key whose English is [title] (`home.section.*`, or
+     * `home.recipe.*.name` for a gallery preset's name), present only while
+     * the title is the server's own text, with its named arguments. A client
+     * that has the key shows its translation; otherwise [title].
+     * Absent on servers that predate it and for titles someone typed.
      */
     @SerialName("title_key") val titleKey: String? = null,
     @SerialName("title_args") val titleArgs: Map<String, String>? = null,
@@ -120,6 +130,9 @@ data class ResolvedSection(
     /** A row whose cards are collections, not titles (`collection_posters`). */
     val isCollectionRow: Boolean get() = sectionType == COLLECTION_POSTERS_SECTION_TYPE
 
+    /** A row of one collection's titles (`collection`). */
+    val listsCollection: Boolean get() = sectionType == COLLECTION_SECTION_TYPE
+
     /**
      * Whether the row has anything to show: its collections for a row of
      * collections, its titles for every other row.
@@ -129,6 +142,7 @@ data class ResolvedSection(
 
 /** `section_type` of a row of collections. */
 const val COLLECTION_POSTERS_SECTION_TYPE = "collection_posters"
+const val COLLECTION_SECTION_TYPE = "collection"
 
 /**
  * One card of a row of collections. A [SOURCE_LIBRARY] card opens the server
@@ -225,6 +239,8 @@ data class LibraryCollection(
     /** Creator profile id for user-collection-kind entries. Null for
      *  admin-curated library collections. */
     @SerialName("creator_profile_id") val creatorProfileId: String? = null,
+    /** Every library whose page lists this server collection. Empty when the server didn't say. */
+    @SerialName("library_ids") val libraryIds: List<Int> = emptyList(),
 )
 
 /**
@@ -271,7 +287,12 @@ data class LibraryUngroupedSection(
 data class EpisodeCardLabel(val seriesTitle: String, val episodeTitle: String?)
 
 /** This item's [EpisodeCardLabel]; null unless it is an episode with a series title. */
-fun SectionItem.episodeCardLabel(): EpisodeCardLabel? {
+fun SectionItem.episodeCardLabel(): EpisodeCardLabel? = episodeCardLabel(type, title, seriesTitle)
+
+/** As [SectionItem.episodeCardLabel], for a grid or search card. */
+fun BrowseItem.episodeCardLabel(): EpisodeCardLabel? = episodeCardLabel(type, title, seriesTitle)
+
+private fun episodeCardLabel(type: String, title: String, seriesTitle: String?): EpisodeCardLabel? {
     if (!type.equals("episode", ignoreCase = true)) return null
     val series = seriesTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val episode = title.trim().takeIf { it.isNotEmpty() && !it.equals(series, ignoreCase = true) }

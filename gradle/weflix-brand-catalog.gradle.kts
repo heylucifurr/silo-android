@@ -23,6 +23,9 @@ val weflixCatalogOutput = layout.buildDirectory.dir("weflix-branded-catalog")
 // and `org.siloserver.silo` package text are never touched.
 val weflixBrandWord = Regex("(?<!X-)Silo(?!Cast)(?!-Server)")
 
+// The feature's shown name. Languages that translate it keep their own word.
+val weflixPartyName = Regex("\\b[Ww]atch [Pp]art(y|ies)\\b")
+
 val brandTranslationCatalog = tasks.register("brandTranslationCatalog") {
     group = "weflix"
     description = "Copies the generated translation catalog with the Silo brand word replaced by WeFlix."
@@ -43,7 +46,8 @@ val brandTranslationCatalog = tasks.register("brandTranslationCatalog") {
                 val catalog = localeDir.resolve("strings_catalog.xml")
                 if (!catalog.isFile) return@forEach
                 val branded = textRegions.replace(catalog.readText()) { match ->
-                    ">" + weflixBrandWord.replace(match.groupValues[1], "WeFlix") + "<"
+                    ">" + weflixBrandWord.replace(match.groupValues[1], "WeFlix")
+                        .replace(weflixPartyName, "Weflix Part$1") + "<"
                 }
                 val target = output.resolve(localeDir.name)
                 target.mkdirs()

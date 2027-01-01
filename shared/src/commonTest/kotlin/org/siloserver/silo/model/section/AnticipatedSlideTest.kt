@@ -57,6 +57,25 @@ class AnticipatedSlideTest {
     }
 
     @Test
+    fun readsTheStateBesideTheAvailabilityBadge() {
+        val slide = decodeItem(
+            """
+            {"content_id":"ext:movie-1","type":"movie","title":"X","tmdb_id":1,
+             "availability":{"state":"partial","available":3,"total":8},
+             "anticipated_availability":"unreleased"}
+            """.trimIndent(),
+        )
+        val badged = decodeItem(
+            """{"content_id":"series:1","type":"series","title":"Y","availability":{"state":"partial"}}""",
+        )
+
+        assertTrue(slide.isComingSoon)
+        assertEquals("movie" to 1, slide.anticipatedDetailTarget)
+        assertNull(badged.availability)
+        assertFalse(badged.isComingSoon)
+    }
+
+    @Test
     fun anInLibrarySlideIsNotComingSoon() {
         val inLibrary = decodeItem(
             """

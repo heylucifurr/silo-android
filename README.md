@@ -2,11 +2,11 @@
 
 Android **phone** and **Android TV** clients for the [Silo](https://github.com/Silo-Server/silo-server) self-hosted media server — stream and download your movies, shows, music, audiobooks, and ebooks, with quality-aware playback and multi-server/multi-profile support.
 
-Built as a Kotlin Multiplatform project: one shared business-logic core, two Jetpack Compose apps (touch + 10-foot TV). This branch is rebranded to **weflix**: the app name and visible copy read `weflix`, the launcher label is `weflix`, and both apps share one application ID, `me.weflix`, so they publish as one Google Play listing (Play routes each build by manifest feature filtering). Kotlin packages still live under `org.siloserver.silo`, and the `silo://` deep-link scheme is still accepted alongside `weflix://` because a Silo server issues those links (device pairing, invitations, Watch Party). Installs under a previous application ID do not upgrade in place; users should expect a fresh app install, sign-in, and offline media download.
+Built as one shared business-logic core and two Jetpack Compose apps (touch + 10-foot TV). This branch is rebranded to **weflix**: the app name and visible copy read `weflix`, the launcher label is `weflix`, and both apps share one application ID, `me.weflix`, so they publish as one Google Play listing (Play routes each build by manifest feature filtering). Kotlin packages still live under `org.siloserver.silo`, and the `silo://` deep-link scheme is still accepted alongside `weflix://` because a Silo server issues those links (device pairing, invitations, Watch Party). Installs under a previous application ID do not upgrade in place; users should expect a fresh app install, sign-in, and offline media download.
 
 > **Status:** WIP (`v0.3.x`). Silo Android is pre-1.0 and some areas remain under active development (see [Roadmap](#roadmap)).
 >
-> **Current exposure note:** Requests is live on both Android surfaces, gated by the server's `requests_enabled` flag (`/api/v2/requests/status`), and reached from the profile menu and search on phone and TV — matching the Apple clients. Request administration (approve, decline, retry, limits, auto-approve) stays in web admin. Other admin surfaces and session management are not exposed in the Android clients. Watch Party is experimental, behind Settings → Experimental → Watch Party (on in debug builds, off in release builds).
+> **Current exposure note:** Requests is live on both Android surfaces, gated by the server's `requests_enabled` flag (`/api/v2/requests/status`), and reached from search, a bottom tab on phone and the profile menu on TV. Request administration (approve, decline, retry, limits, auto-approve) stays in web admin. Other admin surfaces and session management are not exposed in the Android clients. Watch Party (shown as "Weflix Party") is on by default and can be turned off under Settings → General → Features.
 
 ---
 
@@ -32,14 +32,14 @@ Built as a Kotlin Multiplatform project: one shared business-logic core, two Jet
 |---|---|
 | **Apps** | Android phone · Android TV |
 | **Application ID** | `org.siloserver.silo` (shared by phone + TV — one Play listing) |
-| **Language / UI** | Kotlin 2.1.20 · Jetpack Compose (Material 3) · Compose for TV (`androidx.tv`) |
+| **Language / UI** | Kotlin 2.4.21 · Jetpack Compose (Material 3) · Compose for TV (`androidx.tv`) |
 | **Playback** | AndroidX **Media3 / ExoPlayer** 1.11.0 with a pinned FFmpeg audio fallback extension |
 | **Networking** | **Ktor** 3.1.2 client · kotlinx.serialization · WebSockets for realtime |
 | **DI** | **Koin** 4.1.0 |
 | **Persistence** | AndroidX DataStore · EncryptedSharedPreferences (tokens) · WorkManager (downloads) |
 | **Diagnostics** | Native bounded capture · local review/consent · hosted default or self-hosted upload |
 | **Images** | Coil 3 (Ktor-backed) |
-| **SDK** | Android 7.0+ / minSdk 24 · targetSdk 36 · compileSdk 36 · JDK 21 |
+| **SDK** | Android 7.0+ / minSdk 24 · targetSdk 36 · compileSdk 37.1 · JDK 21 |
 
 The clients talk to a Silo server over its `/api/v1/*` REST + WebSocket API. The server owns the library, scanning, metadata, transcoding decisions, and auth; the clients render it and drive playback.
 
@@ -78,7 +78,7 @@ Experimental on Android phone and Android TV. Turn on Settings → Experimental 
 WorkManager-backed downloads of video, audiobooks, and books to public device storage (scoped `MediaStore` on API 30+), preserving original filenames/formats so other apps can discover and open them. Metadata lives in Room, local playback/read paths work without a server session, and the app can boot straight to Downloads when launched offline. Download monitoring supports subscription-style queues and **Reclaim Watched** cleanup for completed items that have been watched/read/listened.
 
 ### 📚 Library, browse & discovery (phone + TV)
-- **Phone navigation** — Home, Libraries, For You, Calendar, and Downloads when the active profile has downloads. Video / Audio / Reading are library modes, not bottom-nav tabs.
+- **Phone navigation** — Home, Libraries, For You, Calendar, Live (when the server offers Live TV to the active profile), and Downloads when the active profile has downloads. On phones, the bar holds five tabs, so Live takes Calendar's place and Calendar moves to the profile menu; tablets and open foldables show all six. Video / Audio / Reading are library modes, not bottom-nav tabs.
 - **TV navigation** — Search, then Home, visible media-type tabs derived from server libraries (Movies/Series/Music/Audiobooks), For You, and Calendar. Requests sits in the profile menu. Reading/ebooks are intentionally excluded from TV.
 - **Home** with Continue Watching, Recently Added/Released, and server-curated recommendation rows.
 - **Browse** with genre/rating filters, sorting, and infinite-scroll grids; **collections** are browse-only in the Android clients, while collection authoring/management remains web-only.
@@ -183,7 +183,7 @@ Tests live in each module's test source set (`commonTest`, `androidUnitTest`) us
 
 ### Prerequisites
 - **JDK 21**
-- Android SDK with the configured compile SDK (36)
+- Android SDK with the configured compile SDK (37.1)
 - A running **Silo server** for auth, browsing, and playback validation — see [`Silo-Server/silo-server`](https://github.com/Silo-Server/silo-server)
 
 ### Build
@@ -226,21 +226,19 @@ On first launch, point the app at your Silo server URL, sign in, and pick a prof
 
 ## Contributing
 
-Right now, the most helpful way to contribute is a clear, accurate issue. We
-implement and review changes through our own workflow, and pull request volume
-has outgrown what we can review carefully, so a good issue usually helps us
-more than a pull request.
+We accept pull requests from maintainers and eligible contributors. Contributors
+need a previous pull request merged in a Silo repository or a maintainer’s
+invitation.
+
+Bug fixes do not require a new issue. Describe the problem and how you verified
+the fix in the pull request. Link an existing issue if one covers the bug.
 
 Feature ideas go in
 [Discussions → Ideas](https://github.com/Silo-Server/silo-android/discussions/categories/ideas),
 not issues.
 
-Pull requests are still welcome from contributors who've had one merged in a
-Silo repository, or when a maintainer asks for one; a feature pull request also
-needs an issue in this repository that a maintainer has labeled `accepted`.
-Other pull requests are closed automatically without review; when a maintainer
-asked for one, they reopen it. [CONTRIBUTING.md](CONTRIBUTING.md) explains what
-makes an issue useful.
+For feature submissions, see [contributor eligibility](CONTRIBUTING.md#contributor-eligibility).
+If you want to report a bug, see [how to write a useful issue](CONTRIBUTING.md#write-a-useful-issue).
 
 ---
 

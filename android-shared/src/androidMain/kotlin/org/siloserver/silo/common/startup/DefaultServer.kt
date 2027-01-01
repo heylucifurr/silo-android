@@ -34,3 +34,18 @@ suspend fun ServerRegistry.defaultServerOrNull(): ServerEntry? {
     // lookup is belt-and-braces for a registry that only inserts.
     return activeEntry.value ?: entries.value.firstOrNull { it.id == id }
 }
+
+/**
+ * Whether a signed-in screen offers other servers and accounts: "Change
+ * account", "Add an account", "Add a server" and "Sign out & remove server".
+ *
+ * Off in this build, which serves one deployment. The rows stay in the code
+ * behind this flag so upstream changes to them keep merging.
+ */
+const val OFFERS_SERVER_SWITCHING = false
+
+/**
+ * Whether the apps show upstream's support surface: diagnostics reports, which
+ * go to the Silo project, and its privacy policy.
+ */
+const val OFFERS_UPSTREAM_SUPPORT = false

@@ -1,37 +1,50 @@
 package org.siloserver.silo.android.ui.screens.settings
 
-import org.siloserver.silo.common.i18n.text
+import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectable
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowCircleDown
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.CollectionsBookmark
-import androidx.compose.material.icons.filled.ConnectedTv
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MonitorHeart
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.SwitchAccount
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,87 +53,133 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.sp
 import org.koin.compose.viewmodel.koinViewModel
-import org.siloserver.silo.android.BuildConfig
 import org.siloserver.silo.android.ui.components.SignOutConfirmDialog
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.screens.downloads.DownloadsViewModel
 import org.siloserver.silo.android.ui.screens.settings.diagnostics.DiagnosticsViewModel
-import org.siloserver.silo.android.ui.screens.settings.diagnostics.shouldShowDiagnosticsEntry
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.android.ui.theme.SettingsTextStyles
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
 import org.siloserver.silo.android.ui.theme.SiloSecondaryText
-import org.siloserver.silo.android.ui.theme.SiloSettingsBackground
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.diagnostics.DiagnosticsAvailabilityUi
 import org.siloserver.silo.common.i18n.stringResourceWithNames
-import org.siloserver.silo.common.network.clientVersionLabel
-import org.siloserver.silo.common.diagnostics.diagnosticsAvailabilityTitle
-import org.siloserver.silo.common.settings.profileLaunchTitle
-import org.siloserver.silo.common.settings.CardPresentationSupport
-import org.siloserver.silo.model.settings.LanguageOptions
-import org.siloserver.silo.model.settings.QualityChoices
-import org.siloserver.silo.model.settings.SettingKeys
+import org.siloserver.silo.common.ui.settings.SettingsAcknowledgements
+import org.siloserver.silo.common.ui.settings.TheatreGlassColors
+import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
 
-/** Silo's privacy policy, linked from About and from Diagnostics. */
-internal const val SILO_PRIVACY_POLICY_URL = "https://siloserver.org/privacy"
+/** Silo's privacy policy URL, kept here for Diagnostics / About compatibility. */
+internal const val SILO_PRIVACY_POLICY_URL = SettingsAcknowledgements.PRIVACY_POLICY_URL
 
 /**
- * The Settings overview, laid out like the Apple apps' (silo-apple
- * `IOSSettingsOverview`): a large title, the account card, a search field,
- * then grouped one-line rows with graphite icon tiles that open the sub-pages.
- *
- * Android adds what the Apple apps keep elsewhere: Notifications, the Library
- * shortcuts (Watchlist, Favorites, History, Collections — reachable only from
- * here on the phone) and Sign in a TV. Each sits in the group it belongs to
- * rather than in a group of its own. The Sign-in group
- * (the server's external sign-in providers) appears only on servers that
- * offer one.
+ * The 7 unified Android Phone & Tablet Settings categories.
+ * `Downloads` is capability-gated and hidden when unavailable with no local items.
+ */
+enum class MobileSettingsCategory(
+    @StringRes val titleRes: Int,
+    @StringRes val subtitleRes: Int,
+    val icon: ImageVector,
+    val accent: Color,
+) {
+    General(
+        titleRes = CommonR.string.settings_category_general,
+        subtitleRes = CommonR.string.settings_category_generalSubtitle,
+        icon = Icons.Filled.Tune,
+        accent = SiloAccent.Blue,
+    ),
+    Appearance(
+        titleRes = CommonR.string.settings_category_appearance,
+        subtitleRes = CommonR.string.settings_category_appearanceSubtitle,
+        icon = Icons.Filled.Dashboard,
+        accent = SiloAccent.Violet,
+    ),
+    Playback(
+        titleRes = CommonR.string.settings_category_playback,
+        subtitleRes = CommonR.string.settings_category_playbackSubtitle,
+        icon = Icons.Filled.PlayArrow,
+        accent = SiloAccent.Blue,
+    ),
+    Subtitles(
+        titleRes = CommonR.string.settings_category_subtitles,
+        subtitleRes = CommonR.string.settings_category_subtitlesSubtitle,
+        icon = Icons.Filled.Subtitles,
+        accent = SiloAccent.Rose,
+    ),
+    Downloads(
+        titleRes = CommonR.string.settings_category_downloads,
+        subtitleRes = CommonR.string.settings_category_downloadsSubtitle,
+        icon = Icons.Filled.ArrowCircleDown,
+        accent = SiloAccent.Mint,
+    ),
+    AccountServer(
+        titleRes = CommonR.string.settings_accounts_account,
+        subtitleRes = CommonR.string.settings_signIn_title,
+        icon = Icons.Filled.Dns,
+        accent = SiloAccent.Mint,
+    ),
+    SupportAbout(
+        titleRes = CommonR.string.settings_about_title,
+        subtitleRes = CommonR.string.settings_about_acknowledgements,
+        icon = Icons.Filled.Info,
+        accent = SiloAccent.Amber,
+    ),
+}
+
+/** Sub-destination inside the Tablet right detail pane. */
+private enum class TabletDetailSubpage {
+    Root,
+    PlaybackAdvanced,
+    ExternalSignIn,
+    Acknowledgements,
+}
+
+/**
+ * Unified Theatre Glass Settings screen:
+ * - On **Tablet / expanded width** ([settingsRailWidth]): renders a true 2-pane
+ *   split layout with persistent left category rail (profile card, 7 categories,
+ *   Sign Out) beside the active detail pane on the right.
+ * - On **Phone**: renders the clean single-pane Theatre
+ *   Glass overview with profile card, search, the 7 unified categories, and
+ *   Sign Out — pushing dedicated category pages on tap.
  */
 @Composable
 fun SettingsScreen(
     onLoggedOut: () -> Unit,
     onBackClick: (() -> Unit)? = null,
+    onOpenGeneral: () -> Unit = {},
     onOpenInterface: () -> Unit = {},
     onOpenPlayback: () -> Unit = {},
     onOpenSubtitles: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
-    onOpenNotifications: () -> Unit = {},
-    onOpenProfileSelection: () -> Unit = {},
+    onOpenAccountServer: () -> Unit = {},
+    onOpenSupportAbout: () -> Unit = {},
     onNavigateToServers: () -> Unit = {},
     onPairDevice: () -> Unit = {},
     onSwitchProfile: () -> Unit = {},
-    onNavigateToWatchlist: () -> Unit = {},
-    onNavigateToFavorites: () -> Unit = {},
-    onNavigateToHistory: () -> Unit = {},
-    onNavigateToCollections: () -> Unit = {},
-    onNavigateToDiagnostics: () -> Unit = {},
+    onReportSelected: (String) -> Unit = {},
     viewModel: SettingsViewModel = koinViewModel(),
     diagnosticsViewModel: DiagnosticsViewModel = koinViewModel(),
     signInViewModel: SignInSettingsViewModel = koinViewModel(),
+    downloadsViewModel: DownloadsViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val signInState by signInViewModel.uiState.collectAsState()
-    val diagnosticsState by diagnosticsViewModel.state.collectAsState()
-    val uriHandler = LocalUriHandler.current
-    var query by rememberSaveable { mutableStateOf("") }
+    val downloadsState by downloadsViewModel.uiState.collectAsState()
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    // The large title scrolls away and the bar takes the title over, the way
-    // a large navigation title collapses to an inline one.
-    val titleScrolledAway by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
-    val watchPartyExperiment: org.siloserver.silo.common.watchparty.WatchPartyExperiment =
-        org.koin.compose.koinInject()
-    val watchPartyEnabled by watchPartyExperiment.enabled.collectAsState()
-    val profileLaunchPreferences: org.siloserver.silo.common.profiles.ProfileLaunchPreferences =
-        org.koin.compose.koinInject()
-    val profileLaunchState by profileLaunchPreferences.state.collectAsState()
 
     LaunchedEffect(state.loggedOut) {
         if (state.loggedOut) {
@@ -129,248 +188,65 @@ fun SettingsScreen(
         }
     }
 
-    val search = SettingsSearch(query)
-    val versionLabel = clientVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.BUILD_NUMBER)
-    val serverLabel = state.serverName.ifBlank { serverHost(state.serverUrl) ?: stringResource(CommonR.string.settings_overview_notConnected) }
-    val showDiagnostics = shouldShowDiagnosticsEntry(diagnosticsState) &&
-        search.matches(*searchTerms(CommonR.string.settings_search_terms_diagnostics, "diagnostics", "support", "reports", "debug", "crash"))
+    val showDownloadsCategory = state.downloadsCapabilityAllowed ||
+        !downloadsState.isEmpty ||
+        downloadsState.totalBytesUsed > 0L
 
-    val matchesInterface = search.matches(*searchTerms(CommonR.string.settings_search_terms_interface, "interface", "appearance", "cards", "posters", "home", "sections", "title art", "logos", "language"))
-    val matchesNotifications = state.notificationsAvailable && search.matches(*searchTerms(CommonR.string.settings_search_terms_notifications, "notifications", "alerts", "favorites", "watchlist", "continue watching", "next up"))
-    val matchesProfileSelection = search.matches(*searchTerms(CommonR.string.settings_search_terms_profileSelection, "profile selection", "profiles", "who's watching", "launch", "pin"))
-    val matchesPlayback = search.matches(*searchTerms(CommonR.string.settings_search_terms_playback, "playback", "quality", "resolution", "bitrate", "cellular", "mobile data", "audio", "dolby vision", "picture-in-picture", "episodes", "next up", "skip", "intros", "credits", "rewind", "still watching", "skip interval", "audiobooks", "spoilers", "unwatched", "blur", "descriptions"))
-    val matchesSubtitles = search.matches(*searchTerms(CommonR.string.settings_search_terms_subtitles, "subtitles", "captions", "language", "behavior", "appearance", "forced", "metadata"))
-    val matchesDownloads = search.matches(*searchTerms(CommonR.string.settings_search_terms_downloads, "downloads", "offline", "quality", "wi-fi", "cleanup", "storage"))
-    val matchesWatchlist = search.matches(*searchTerms(CommonR.string.settings_search_terms_watchlist, "library", "watchlist"))
-    val matchesFavorites = search.matches(*searchTerms(CommonR.string.settings_search_terms_favorites, "library", "favorites"))
-    val matchesHistory = search.matches(*searchTerms(CommonR.string.settings_search_terms_history, "library", "history", "watch history"))
-    val matchesCollections = search.matches(*searchTerms(CommonR.string.settings_search_terms_collections, "library", "collections"))
-    val matchesServer = search.matches(*searchTerms(CommonR.string.settings_search_terms_server, "server", "connection", "accounts"), serverLabel)
-    val matchesPairDevice = search.matches(*searchTerms(CommonR.string.settings_search_terms_pairDevice, "connection", "pair", "device", "tv", "link", "sign in"))
-    // External sign-in (OIDC/LDAP): shown only on servers that have it.
-    val matchesSignIn = signInState.visible &&
-        search.matches(*searchTerms(CommonR.string.settings_search_terms_signIn, "sign-in", "sign in", "account", "provider", "connect", "disconnect", "sso"))
-    val matchesExperimental = search.matches(*searchTerms(CommonR.string.settings_search_terms_experimental, "experimental", "beta", "testing", "audiobooks", "navigation", "watch party", "party"))
-    val matchesAbout = search.matches(*searchTerms(CommonR.string.settings_search_terms_about, "about", "version", "privacy", "policy", "information"), versionLabel)
-    val matchesSignOut = search.matches(*searchTerms(CommonR.string.settings_search_terms_signOut, "sign out", "account"))
+    val visibleCategories = remember(showDownloadsCategory) {
+        MobileSettingsCategory.entries.filter { it != MobileSettingsCategory.Downloads || showDownloadsCategory }
+    }
 
-    val hasResults = matchesInterface || matchesNotifications || matchesProfileSelection || matchesPlayback || matchesSubtitles ||
-        matchesDownloads || matchesWatchlist || matchesFavorites || matchesHistory || matchesCollections ||
-        showDiagnostics || matchesServer || matchesPairDevice || matchesExperimental ||
-        matchesAbout || matchesSignOut || matchesSignIn
+    // Rotating a small tablet leaves two panes and comes back: keep the open page.
+    val twoPaneState = rememberSaveableStateHolder()
 
-    Scaffold(
-        topBar = {
-            SiloTopBar(
-                title = if (titleScrolledAway) stringResource(CommonR.string.settings_title) else "",
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .theatreGlassCanvas(),
+    ) {
+        val railWidth = settingsRailWidth(maxWidth, LocalDensity.current.fontScale)
+
+        if (railWidth != null) {
+            twoPaneState.SaveableStateProvider("two-pane") {
+                TabletTwoPaneSettings(
+                    railWidth = railWidth,
+                    showDescriptions = maxWidth >= WideRailWindowWidth,
+                    state = state,
+                    visibleCategories = visibleCategories,
+                    onBackClick = onBackClick,
+                    onSwitchProfile = onSwitchProfile,
+                    onNavigateToServers = onNavigateToServers,
+                    onPairDevice = onPairDevice,
+                    onReportSelected = onReportSelected,
+                    onSignOutClick = { confirmSignOut = true },
+                    viewModel = viewModel,
+                    diagnosticsViewModel = diagnosticsViewModel,
+                    signInViewModel = signInViewModel,
+                    downloadsViewModel = downloadsViewModel,
+                )
+            }
+        } else {
+            PhoneSettingsOverview(
+                state = state,
+                visibleCategories = visibleCategories,
                 onBackClick = onBackClick,
-                containerColor = SiloSettingsBackground,
-                centerTitle = true,
+                onSwitchProfile = onSwitchProfile,
+                onCategorySelected = { category ->
+                    when (category) {
+                        MobileSettingsCategory.General -> onOpenGeneral()
+                        MobileSettingsCategory.Appearance -> onOpenInterface()
+                        MobileSettingsCategory.Playback -> onOpenPlayback()
+                        MobileSettingsCategory.Subtitles -> onOpenSubtitles()
+                        MobileSettingsCategory.Downloads -> onOpenDownloads()
+                        MobileSettingsCategory.AccountServer -> onOpenAccountServer()
+                        MobileSettingsCategory.SupportAbout -> onOpenSupportAbout()
+                    }
+                },
+                onSignOutClick = { confirmSignOut = true },
             )
-        },
-        containerColor = SiloSettingsBackground,
-    ) { padding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(
-                start = SettingsDimens.pageGutter,
-                end = SettingsDimens.pageGutter,
-                bottom = SettingsDimens.pageBottomSpacer,
-            ),
-            verticalArrangement = Arrangement.spacedBy(SettingsDimens.sectionGap),
-        ) {
-            item(key = "title") {
-                Column {
-                    Text(
-                        text = stringResource(CommonR.string.settings_title),
-                        style = SettingsTextStyles.largeTitle,
-                        color = SiloOnSurface,
-                    )
-                    Spacer(modifier = Modifier.height(SettingsDimens.headerBottomGap))
-                    SettingsAccountCard(
-                        profile = state.activeProfile,
-                        user = state.user,
-                        serverHost = serverHost(state.serverUrl),
-                        onClick = onSwitchProfile,
-                    )
-                }
-            }
-
-            // Search is hidden in this build, so the list always shows every
-            // section and the empty-results state is unreachable.
-
-            if (matchesInterface || matchesNotifications || matchesProfileSelection) {
-                item(key = "preferences") {
-                    SettingsSection(title = stringResource(CommonR.string.settings_overview_preferences)) {
-                        if (matchesInterface) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.settings_interface_title),
-                                icon = Icons.Filled.Dashboard,
-                                value = state.cardPresentation.takeIf {
-                                    it.support != CardPresentationSupport.Unsupported
-                                }?.presentation?.posterSize?.displayName?.text(),
-                                onClick = onOpenInterface,
-                            )
-                        }
-                        if (matchesNotifications) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.settings_notifications_title),
-                                icon = Icons.Filled.Notifications,
-                                value = stringResource(if (state.notificationsEnabled) CommonR.string.settings_on else CommonR.string.settings_off),
-                                onClick = onOpenNotifications,
-                            )
-                        }
-                        if (matchesProfileSelection) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.settings_control_profileSelection),
-                                icon = Icons.Filled.SwitchAccount,
-                                value = stringResource(profileLaunchTitle(profileLaunchState.behavior)),
-                                onClick = onOpenProfileSelection,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (matchesPlayback || matchesSubtitles || matchesDownloads) {
-                item(key = "playback") {
-                    SettingsSection(title = stringResource(CommonR.string.settings_playback)) {
-                        if (matchesPlayback) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.settings_playback),
-                                icon = Icons.Filled.PlayArrow,
-                                value = QualityChoices.summary(state.qualityResolution, state.maxBitrateKbps).text(),
-                                onClick = onOpenPlayback,
-                            )
-                        }
-                        if (matchesSubtitles) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.settings_subtitles),
-                                icon = Icons.Filled.Subtitles,
-                                value = LanguageOptions.label(state.subtitleLanguage, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE).text(),
-                                onClick = onOpenSubtitles,
-                            )
-                        }
-                        if (matchesDownloads) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.settings_downloads_title),
-                                icon = Icons.Filled.ArrowCircleDown,
-                                onClick = onOpenDownloads,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (matchesWatchlist || matchesFavorites || matchesHistory || matchesCollections) {
-                item(key = "library") {
-                    SettingsSection(title = stringResource(CommonR.string.settings_overview_library)) {
-                        if (matchesWatchlist) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.menu_watchlist),
-                                icon = Icons.Filled.Bookmark,
-                                onClick = onNavigateToWatchlist,
-                            )
-                        }
-                        if (matchesFavorites) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.menu_favorites),
-                                icon = Icons.Filled.Favorite,
-                                onClick = onNavigateToFavorites,
-                            )
-                        }
-                        if (matchesHistory) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.settings_overview_watchHistory),
-                                icon = Icons.Filled.History,
-                                onClick = onNavigateToHistory,
-                            )
-                        }
-                        if (matchesCollections) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.library_collections),
-                                icon = Icons.Filled.CollectionsBookmark,
-                                onClick = onNavigateToCollections,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Support is hidden in this build.
-
-            if (matchesServer || matchesPairDevice) {
-                item(key = "connection") {
-                    SettingsSection(title = "Connection") {
-                        if (matchesPairDevice) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.signInTv_settingsLabel),
-                                icon = Icons.Filled.ConnectedTv,
-                                onClick = onPairDevice,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (matchesSignIn) {
-                item(key = "sign-in") {
-                    SignInSection(viewModel = signInViewModel)
-                }
-            }
-
-            if (matchesExperimental) {
-                item(key = "experimental") {
-                    SettingsSection(title = stringResource(CommonR.string.settings_experimental_title)) {
-                        SettingsSwitchRow(
-                            label = stringResource(CommonR.string.settings_experimental_showAudiobooks),
-                            icon = Icons.AutoMirrored.Filled.MenuBook,
-                            checked = state.showAudiobooks,
-                            onCheckedChange = viewModel::setShowAudiobooks,
-                        )
-                        // Device-local; never synced with the server's settings.
-                        SettingsSwitchRow(
-                            label = "Weflix Party",
-                            description = "Try Weflix Party before it's finished. Turning it off leaves any party you're in.",
-                            icon = Icons.Filled.Groups,
-                            checked = watchPartyEnabled,
-                            onCheckedChange = watchPartyExperiment::setEnabled,
-                        )
-                    }
-                }
-            }
-
-            if (matchesAbout) {
-                item(key = "about") {
-                    SettingsSection(title = stringResource(CommonR.string.settings_about_title)) {
-                        // Includes the build number so a support report and the
-                        // server's admin Activity page name the exact same build,
-                        // in the "1.0.0 (5)" form Play, TestFlight and the server's
-                        // diagnostics page all use.
-                        SettingsNavigationRow(
-                            label = stringResource(CommonR.string.settings_about_version),
-                            icon = Icons.Filled.Info,
-                            value = versionLabel,
-                        )
-                    }
-                }
-            }
-
-            if (matchesSignOut) {
-                item(key = "sign-out") {
-                    SettingsSectionCard {
-                        SettingsButtonRow(label = stringResource(CommonR.string.settings_signOut), onClick = { confirmSignOut = true })
-                    }
-                }
-            }
         }
     }
 
-    // Same dialog the profile menu raises, so the answer to "are you sure?"
-    // does not depend on which of the two routes was taken.
     SignOutConfirmDialog(
         visible = confirmSignOut,
         onConfirm = {
@@ -381,40 +257,311 @@ fun SettingsScreen(
     )
 }
 
-/**
- * The overview search (Apple `IOSSettingsOverview.matches`): a row shows when
- * any of its keywords contains the trimmed query, case-insensitively. An
- * empty query shows everything.
- */
-private class SettingsSearch(query: String) {
-    private val needle = query.trim()
+@Composable
+private fun PhoneSettingsOverview(
+    state: SettingsUiState,
+    visibleCategories: List<MobileSettingsCategory>,
+    onBackClick: (() -> Unit)?,
+    onSwitchProfile: () -> Unit,
+    onCategorySelected: (MobileSettingsCategory) -> Unit,
+    onSignOutClick: () -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val titleScrolledAway by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
 
-    fun matches(vararg terms: String): Boolean =
-        needle.isEmpty() || terms.any { it.contains(needle, ignoreCase = true) }
+    Scaffold(
+        topBar = {
+            SiloTopBar(
+                title = if (titleScrolledAway) stringResource(CommonR.string.settings_title) else "",
+                onBackClick = onBackClick,
+                containerColor = Color.Transparent,
+                centerTitle = true,
+            )
+        },
+        containerColor = Color.Transparent,
+    ) { padding ->
+        SettingsPageColumn(
+            topPadding = 0.dp,
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            item(key = "title") {
+                Column {
+                    Text(
+                        text = stringResource(CommonR.string.settings_title),
+                        style = if (LocalDensity.current.fontScale > 1.3f) {
+                            SettingsTextStyles.sectionHeader.copy(fontSize = 22.sp, lineHeight = 28.sp)
+                        } else SettingsTextStyles.largeTitle,
+                        color = SiloOnSurface,
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    SettingsAccountCard(
+                        profile = state.activeProfile,
+                        user = state.user,
+                        serverLabel = state.serverLabel,
+                        onClick = onSwitchProfile,
+                    )
+                }
+            }
+
+            if (visibleCategories.isNotEmpty()) {
+                item(key = "categories") {
+                    SettingsSectionCard {
+                        visibleCategories.forEachIndexed { index, category ->
+                            SettingsNavigationRow(
+                                label = stringResource(category.titleRes),
+                                description = stringResource(category.subtitleRes),
+                                icon = category.icon,
+                                iconTint = category.accent,
+                                showDivider = index > 0,
+                                onClick = { onCategorySelected(category) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "sign-out") {
+                SettingsSectionCard {
+                    SettingsButtonRow(
+                        label = stringResource(CommonR.string.settings_signOut),
+                        onClick = onSignOutClick,
+                    )
+                }
+            }
+        }
+    }
 }
 
-/** The host of [serverUrl], or null when there is no server. */
-private fun serverHost(serverUrl: String): String? {
-    if (serverUrl.isBlank()) return null
-    return serverUrl
-        .substringAfter("://", serverUrl)
-        .substringBefore('/')
-        .ifBlank { serverUrl }
-}
+/** From this width the rail has room for each category's description. */
+private val WideRailWindowWidth = 720.dp
 
 /**
- * A row's search keywords: the [english] ones, which always match (they are
- * matching data and stay English in every language), plus the catalog
- * message's comma-separated words for the app language.
+ * The category rail's width in two-pane Settings, or null where the page needs
+ * the whole window: below 620dp, or with large text. The same breakpoints as
+ * iPad and an unfolded iPhone. The wide rail is 20dp wider than theirs, or
+ * nearly every description would wrap.
  */
-@Composable
-private fun searchTerms(@StringRes id: Int, vararg english: String): Array<String> =
-    (english.asList() + stringResource(id).split(',').map { it.trim() }.filter { it.isNotEmpty() })
-        .distinct()
-        .toTypedArray()
+private fun settingsRailWidth(windowWidth: Dp, fontScale: Float): Dp? = when {
+    windowWidth < 620.dp || fontScale >= 1.5f -> null
+    windowWidth < WideRailWindowWidth -> (windowWidth * 0.32f).coerceAtLeast(212.dp)
+    else -> 300.dp
+}
 
-/** The Diagnostics row's value, in the Apple apps' wording; none when diagnostics can't apply. */
 @Composable
-private fun diagnosticsAvailabilityLabel(availability: DiagnosticsAvailabilityUi): String? =
-    availability.takeIf { it != DiagnosticsAvailabilityUi.INELIGIBLE }
-        ?.let { stringResource(diagnosticsAvailabilityTitle(it)) }
+private fun TabletTwoPaneSettings(
+    railWidth: Dp,
+    showDescriptions: Boolean,
+    state: SettingsUiState,
+    visibleCategories: List<MobileSettingsCategory>,
+    onBackClick: (() -> Unit)?,
+    onSwitchProfile: () -> Unit,
+    onNavigateToServers: () -> Unit,
+    onPairDevice: () -> Unit,
+    onReportSelected: (String) -> Unit,
+    onSignOutClick: () -> Unit,
+    viewModel: SettingsViewModel,
+    diagnosticsViewModel: DiagnosticsViewModel,
+    signInViewModel: SignInSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+) {
+    var selectedCategory by rememberSaveable { mutableStateOf(MobileSettingsCategory.General) }
+    var detailSubpage by rememberSaveable { mutableStateOf(TabletDetailSubpage.Root) }
+
+    BackHandler(enabled = detailSubpage != TabletDetailSubpage.Root) {
+        detailSubpage = TabletDetailSubpage.Root
+    }
+
+    // Keep selection valid if Downloads disappears after capability refresh
+    val activeCategory = if (selectedCategory in visibleCategories) {
+        selectedCategory
+    } else {
+        visibleCategories.first()
+    }
+
+    Row(modifier = Modifier.fillMaxSize()) {
+        // Persistent left category rail
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .background(Color.White.copy(alpha = 0.02f))
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical),
+                )
+                .width(railWidth)
+                .padding(horizontal = 14.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (onBackClick != null) {
+                    IconButton(onClick = onBackClick) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(CommonR.string.common_back),
+                            tint = TheatreGlassColors.PrimaryText,
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(CommonR.string.settings_title),
+                    style = SettingsTextStyles.largeTitle,
+                    fontSize = 26.sp,
+                    color = TheatreGlassColors.PrimaryText,
+                )
+            }
+
+            // One scrolling list, so a short window doesn't squeeze the categories
+            // between the card and Sign Out. Sign Out stays at the bottom when
+            // there is room.
+            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SettingsAccountCard(
+                        profile = state.activeProfile,
+                        user = state.user,
+                        serverLabel = state.serverLabel,
+                        onClick = onSwitchProfile,
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        visibleCategories.forEach { category ->
+                            val selected = category == activeCategory
+                            val shape = RoundedCornerShape(12.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(shape)
+                                    .background(if (selected) TheatreGlassColors.RailSelected else Color.Transparent)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(
+                                                BorderStroke(1.dp, TheatreGlassColors.TopSpecular),
+                                                shape,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .selectable(selected = selected, role = Role.Tab) {
+                                        selectedCategory = category
+                                        detailSubpage = TabletDetailSubpage.Root
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                SettingsIconTile(icon = category.icon, tint = category.accent)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(category.titleRes),
+                                        style = SettingsTextStyles.rowLabel,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = TheatreGlassColors.PrimaryText,
+                                    )
+                                    if (showDescriptions) {
+                                        Text(
+                                            text = stringResource(category.subtitleRes),
+                                            style = SettingsTextStyles.rowDescription,
+                                            color = TheatreGlassColors.SecondaryText,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    SettingsSectionCard {
+                        SettingsButtonRow(
+                            label = stringResource(CommonR.string.settings_signOut),
+                            onClick = onSignOutClick,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Subtle vertical divider between rail and active detail pane
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(TheatreGlassColors.Divider),
+        )
+
+        // Right detail pane
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
+                ),
+        ) {
+            val detailTitle = when (detailSubpage) {
+                TabletDetailSubpage.Root -> stringResource(activeCategory.titleRes)
+                TabletDetailSubpage.PlaybackAdvanced -> stringResource(CommonR.string.settings_playback_advanced)
+                TabletDetailSubpage.ExternalSignIn -> stringResource(CommonR.string.settings_signIn_title)
+                TabletDetailSubpage.Acknowledgements -> stringResource(CommonR.string.settings_about_acknowledgements)
+            }
+            // As wide as the page's column, so the title lines up with the rows.
+            Box(Modifier.align(Alignment.CenterHorizontally).widthIn(max = SettingsDimens.pageMaxWidth)) {
+                SiloTopBar(
+                    title = detailTitle,
+                    onBackClick = if (detailSubpage != TabletDetailSubpage.Root) {
+                        { detailSubpage = TabletDetailSubpage.Root }
+                    } else {
+                        null
+                    },
+                    containerColor = Color.Transparent,
+                    centerTitle = false,
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (detailSubpage) {
+                    TabletDetailSubpage.PlaybackAdvanced -> SettingsPlaybackAdvancedPane(viewModel = viewModel)
+                    TabletDetailSubpage.ExternalSignIn -> SettingsExternalSignInPane(signInViewModel = signInViewModel)
+                    TabletDetailSubpage.Acknowledgements -> SettingsAcknowledgementsPane()
+                    TabletDetailSubpage.Root -> when (activeCategory) {
+                        MobileSettingsCategory.General -> SettingsGeneralPane(viewModel = viewModel)
+                        MobileSettingsCategory.Appearance -> SettingsAppearancePane(viewModel = viewModel)
+                        MobileSettingsCategory.Playback -> SettingsPlaybackPane(
+                            viewModel = viewModel,
+                            onOpenAdvanced = { detailSubpage = TabletDetailSubpage.PlaybackAdvanced },
+                        )
+                        MobileSettingsCategory.Subtitles -> SettingsSubtitlesPane(viewModel = viewModel)
+                        MobileSettingsCategory.Downloads -> SettingsDownloadsPane(
+                            viewModel = viewModel,
+                            downloadsViewModel = downloadsViewModel,
+                        )
+                        MobileSettingsCategory.AccountServer -> SettingsAccountServerPane(
+                            viewModel = viewModel,
+                            signInViewModel = signInViewModel,
+                            onSwitchProfile = onSwitchProfile,
+                            onNavigateToServers = onNavigateToServers,
+                            onPairDevice = onPairDevice,
+                            onOpenExternalSignIn = { detailSubpage = TabletDetailSubpage.ExternalSignIn },
+                        )
+                        MobileSettingsCategory.SupportAbout -> SettingsSupportAboutPane(
+                            diagnosticsViewModel = diagnosticsViewModel,
+                            onReportSelected = onReportSelected,
+                            onOpenAcknowledgements = { detailSubpage = TabletDetailSubpage.Acknowledgements },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

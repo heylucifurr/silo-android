@@ -1,8 +1,10 @@
 package org.siloserver.silo.model.section
 
+import kotlinx.serialization.json.JsonPrimitive
+
 /**
  * How a curated "Most anticipated" slide reads on a hero. Mirrors the server's
- * `availability` enum (`internal/sections/anticipated_availability.go`).
+ * `anticipated_availability` enum (`internal/sections/anticipated_availability.go`).
  *
  * A client branches on these values rather than on the `ext:` content-id prefix,
  * so it never depends on the server's internal id convention.
@@ -19,9 +21,18 @@ object SectionAvailability {
 }
 
 /**
- * A curated title the library does not own yet. The server sends `availability`
- * only on an anticipated slide, and sends anything other than `in_library` for
- * one it does not have, so the presence of the field is the signal.
+ * An anticipated slide's state, or null on any other card. Servers before the
+ * availability badge sent it as text in `availability`; an object there is the
+ * badge and says nothing about an anticipated slide.
+ */
+val SectionItem.availability: String?
+    get() = anticipatedAvailability
+        ?: (cardAvailability as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/**
+ * A curated title the library does not own yet. The server sends its state only
+ * on an anticipated slide, and sends anything other than `in_library` for one
+ * it does not have, so the presence of the field is the signal.
  */
 val SectionItem.isComingSoon: Boolean
     get() = availability != null && availability != SectionAvailability.InLibrary

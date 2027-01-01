@@ -78,7 +78,7 @@ class HomeHeroMetadataTest {
         ).copy(
             contentId = "ext:movie-1",
             title = "Heat 2",
-            availability = "unreleased",
+            anticipatedAvailability = "unreleased",
             releaseDate = "2026-12-16",
         )
 

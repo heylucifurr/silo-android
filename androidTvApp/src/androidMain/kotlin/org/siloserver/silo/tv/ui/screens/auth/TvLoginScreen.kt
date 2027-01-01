@@ -545,9 +545,6 @@ private fun CodeActions(
     val upTo = network?.focusRequester
     // An update requirement hides the password button: no password can help.
     val offersPassword = showPasswordAction && status != TvSignInStatus.UpdateRequired
-    // Wrapped onto its own line, Change server leaves Up and Left to the
-    // rows above it: the overrides below are for a one-row layout.
-    var changeServerWrapped by remember { mutableStateOf(false) }
     FlowRow(
         modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -736,7 +733,7 @@ private fun TvDeviceSignInUi.statusText(serverHost: String): String = when (stat
 private fun TvLoginError.message(providerName: String?, externalName: String?): String {
     val external = externalName ?: stringResource(CommonR.string.tvSignIn_providerFallback)
     return when (this) {
-        TvLoginError.UsernameRequired -> stringResource(CommonR.string.tvSignIn_error_usernameRequired)
+        TvLoginError.UsernameRequired -> stringResource(CommonR.string.signIn_forgot_error_loginRequired)
         TvLoginError.PasswordRequired -> stringResource(CommonR.string.tvSignIn_error_passwordRequired)
         TvLoginError.InvalidCredentials -> if (providerName != null) {
             stringResource(CommonR.string.tvSignIn_error_invalidCredentialsProvider, providerName)
@@ -852,7 +849,7 @@ private fun PasswordScreen(
                             value = state.username,
                             onValueChange = onUsernameChanged,
                             icon = Icons.Outlined.Person,
-                            placeholder = stringResource(CommonR.string.tvSignIn_form_usernamePlaceholder),
+                            placeholder = stringResource(CommonR.string.signIn_forgot_loginPlaceholder),
                             isError = state.error == TvLoginError.UsernameRequired,
                             enabled = !state.signingIn,
                             focusRequester = usernameFocus,
@@ -880,7 +877,10 @@ private fun PasswordScreen(
                                 enabled = !state.signingIn,
                                 focusRequester = passwordFocus,
                                 onFocusChange = { passwordFocused = it },
-                                modifier = Modifier.semantics { contentType = ContentType.Password },
+                                modifier = Modifier
+                                    .semantics { contentType = ContentType.Password }
+                                    // Without this, Down picks the button nearest the field's center.
+                                    .focusProperties { down = signInFocus },
                             )
                         }
                         val toggleDescription = stringResource(
@@ -890,9 +890,9 @@ private fun PasswordScreen(
                             onClick = { passwordVisible = !passwordVisible },
                             kind = TvMarqueeButtonKind.Glass,
                             enabled = !state.signingIn,
-                            modifier = Modifier.semantics {
-                                contentDescription = toggleDescription
-                            },
+                            modifier = Modifier
+                                .semantics { contentDescription = toggleDescription }
+                                .focusProperties { down = signInFocus },
                         ) { ink ->
                             Icon(
                                 if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
